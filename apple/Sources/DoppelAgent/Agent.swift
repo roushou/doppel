@@ -17,28 +17,33 @@ public final class Agent {
 
     public init() {}
 
-    public static let capabilities: [Doppel_Common_V1_Capability] = [.screenshot, .input, .axSnapshot, .axObserve, .axAction, .exec, .files, .events, .screenProbe, .consent]
+    public static let capabilities: [Doppel_Common_V1_Capability] = [.screenshot, .input, .axSnapshot, .axObserve, .axAction, .exec, .files, .events, .screenProbe, .consent, .appScope]
 
-    public func handle(_ operation: Doppel_Agent_V1_AgentRequest.OneOf_Operation?) async -> Doppel_Agent_V1_AgentResponse.OneOf_Outcome {
+    public func handle(_ agentRequest: Doppel_Agent_V1_AgentRequest) async -> Doppel_Agent_V1_AgentResponse.OneOf_Outcome {
+        let scope = AppScope.of(agentRequest)
         do {
-            switch operation {
+            switch agentRequest.operation {
             case .getStatus:
                 return .status(status())
             case .captureScreen(let request):
-                return .image(try await ScreenCapture.capture(request))
+                return .image(try await ScreenCapture.capture(request, scope: scope))
             case .input(let input):
+                try scope?.check(input: input)
                 try GuestInput.send(input)
                 return .done(.init())
             case .takeAxSnapshot(let request):
-                return .axSnapshot(try ax.snapshot(request))
+                return .axSnapshot(try ax.snapshot(request, scope: scope))
             case .performAxAction(let request):
-                try ax.perform(request)
+                try ax.perform(request, scope: scope)
                 return .done(.init())
             case .exec(let request):
+                try Self.unscoped(scope, "exec")
                 return .execResult(try await GuestExec.run(request))
             case .readFile(let request):
+                try Self.unscoped(scope, "read_file")
                 return .fileContents(try GuestFiles.read(request))
             case .writeFile(let request):
+                try Self.unscoped(scope, "write_file")
                 try GuestFiles.write(request)
                 return .done(.init())
             case .showProbe(let request):
@@ -61,6 +66,11 @@ public final class Agent {
         } catch {
             return .error(.with { $0.internal.message = String(describing: error) })
         }
+    }
+
+    /// A program or a file reaches the whole Mac: it can't be kept to apps.
+    private static func unscoped(_ scope: AppScope?, _ what: String) throws {
+        guard scope == nil else { throw AgentError.unsupported("\(what) can't be kept to apps") }
     }
 
     /// Asks macOS for the agent's permissions. Shows the system prompts the first time.
@@ -116,6 +126,7 @@ enum AgentError: Error {
     case staleReference(snapshotID: UInt64, nodeIndex: UInt32)
     case invalidState(String)
     case failed(String)
+    case outOfScope(Doppel_Common_V1_OutOfScope)
 
     var wire: Doppel_Common_V1_Error {
         switch self {
@@ -126,6 +137,7 @@ enum AgentError: Error {
             .with { $0.staleReference = .with { $0.snapshotID = snapshotID; $0.nodeIndex = nodeIndex } }
         case .invalidState(let reason): .with { $0.invalidState.reason = reason }
         case .failed(let message): .with { $0.internal.message = message }
+        case .outOfScope(let app): .with { $0.outOfScope = app }
         }
     }
 }

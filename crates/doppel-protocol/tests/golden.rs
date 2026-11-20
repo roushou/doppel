@@ -50,6 +50,7 @@ fn agent_stream() -> Vec<agent::AgentFrame> {
         },
         agent::AgentFrame {
             kind: Some(Kind::Request(agent::AgentRequest {
+                scope: None,
                 id: 1,
                 operation: Some(Operation::Input(common::Input {
                     action: Some(common::input::Action::Click(common::Click {
@@ -62,6 +63,7 @@ fn agent_stream() -> Vec<agent::AgentFrame> {
         },
         agent::AgentFrame {
             kind: Some(Kind::Request(agent::AgentRequest {
+                scope: None,
                 id: 2,
                 operation: Some(Operation::Input(common::Input {
                     action: Some(common::input::Action::Key(common::KeyChord {
@@ -78,6 +80,7 @@ fn agent_stream() -> Vec<agent::AgentFrame> {
         },
         agent::AgentFrame {
             kind: Some(Kind::Request(agent::AgentRequest {
+                scope: None,
                 id: 3,
                 operation: Some(Operation::TakeAxSnapshot(agent::TakeAxSnapshot {
                     scope: Some(agent::take_ax_snapshot::Scope::FocusedWindow(
@@ -173,6 +176,7 @@ fn agent_stream() -> Vec<agent::AgentFrame> {
         },
         agent::AgentFrame {
             kind: Some(Kind::Request(agent::AgentRequest {
+                scope: None,
                 id: 6,
                 operation: Some(Operation::Subscribe(agent::Subscribe {})),
             })),
@@ -199,6 +203,7 @@ fn agent_stream() -> Vec<agent::AgentFrame> {
         },
         agent::AgentFrame {
             kind: Some(Kind::Request(agent::AgentRequest {
+                scope: None,
                 id: 7,
                 operation: Some(Operation::ShowProbe(agent::ShowProbe {
                     frame: Some(common::Rect {
@@ -218,6 +223,7 @@ fn agent_stream() -> Vec<agent::AgentFrame> {
         },
         agent::AgentFrame {
             kind: Some(Kind::Request(agent::AgentRequest {
+                scope: None,
                 id: 8,
                 operation: Some(Operation::HideProbe(agent::HideProbe {})),
             })),

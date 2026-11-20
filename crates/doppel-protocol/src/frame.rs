@@ -248,6 +248,7 @@ mod tests {
         AgentFrame {
             kind: Some(agent_frame::Kind::Request(AgentRequest {
                 id,
+                scope: None,
                 operation: Some(agent_request::Operation::Input(Input {
                     action: Some(input::Action::TypeText(TypeText {
                         text: text.to_owned(),

@@ -1,8 +1,8 @@
 # Host mode (design)
 
 How an agent drives the user's own Mac with the same tools it uses on a VM.
-Step 1 below is built: an MCP session can look at this Mac after one
-approval. The rest is a proposal. What is built is described in
+Steps 1 and 2 below are built: an MCP session can see and use this Mac's
+apps, each app once the person allows it. The rest is a proposal. What is built is described in
 [doppeld.md](doppeld.md) and [mcp.md](mcp.md) too; this file keeps the
 whole design until the steps are done.
 
@@ -63,13 +63,14 @@ once: a request that can't work on `this-mac` is refused before it queues,
 with a typed `Unsupported` reason the model can read. It is never skipped
 silently.
 
-The table is the whole design. In step 1, only `status`, `screenshot`
-through the agent, `snapshot`, `wait_for` on elements and `mark` run on this
-Mac, uncropped; everything else is refused as unsupported.
+The table is the whole design. Built so far: `status` and `mark` need no
+grant; `screenshot` through the agent, `snapshot` and `wait_for` on elements
+need Look; `act`, `click`, `type` and `key` need Act. Everything else is
+refused as unsupported.
 
 | Tool                               | VM                 | This Mac                                                                       |
 | ---------------------------------- | ------------------ | ------------------------------------------------------------------------------ |
-| `status`                           | yes                | yes: the agent's report, with no run state of its own                          |
+| `status`                           | yes                | yes, without a grant: the agent's report, with no run state of its own         |
 | `screenshot`                       | agent or host      | agent only, cropped to the windows of allowed apps                             |
 | `find_text`, `wait_for` on text    | on the VMM's frame | on the agent's screenshot (a new agent request, `RecognizeText`)               |
 | `snapshot`, `wait_for` on elements | yes                | yes, when the frontmost app is allowed                                         |
@@ -89,11 +90,12 @@ The roadmap asks for consent scoped by app and by action. The design takes
 that literally:
 
 - **Actions** fall into classes, each with its own grant:
-  - **Look:** `status`, `screenshot`, `snapshot`, `find_text`, `wait_for`.
+  - **Look:** `screenshot`, `snapshot`, `find_text`, `wait_for`.
   - **Act:** `act`, `click`, `type`, `key`.
   - **Run:** `exec`.
   - **Files:** `read_file`, `write_file`.
-  - `mark` needs no grant: it draws only for the people watching.
+  - `status` and `mark` need no grant: one reports the agent, not an app;
+    the other draws only for the people watching.
 - **Apps** are bundle identifiers. Look and Act grants name the apps they
   cover. Run and Files are whole-Mac grants: they don't pretend an app scope
   could hold them.
@@ -103,7 +105,11 @@ that literally:
 
 The decision is pure and lives in the daemon's `consent` module, which keeps
 a source test that forbids I/O. A session holds its `Grants`;
-`Grants::decide(class)` is `Decision::{Allowed, Ask, Refused}`.
+`Grants::decide(class, app)` is `Decision::{Allowed, Ask, Refused, Never}`.
+Allowing an app to be used allows it to be seen; denying it to be seen
+denies it to be used. `Never` is Doppel's own apps (`dev.doppel.*`), which
+no answer can allow. An app the agent can't name by a bundle identifier
+can't be allowed either.
 
 `Ask` holds the call in this Mac's turn while the question is on screen, so
 one question shows at a time, and the decision is taken again once the turn
@@ -115,7 +121,7 @@ not allowed, so the model can ask the person rather than try again. Only a
 session's calls can be allowed: a request on this Mac outside a session is
 refused.
 
-Step 1 has the Look class alone, granted for any app.
+Look and Act are built; Run and Files are not.
 
 ### Where it is enforced
 
@@ -123,14 +129,21 @@ Not all of the rule can be checked in the daemon. The daemon decides on what
 the request names, and the agent checks against the screen at the moment it
 acts:
 
-- **The daemon** decides from the request: its action class, the app of the
-  snapshot a ref came from, and the session's grants. It sends the agent the
-  call together with its **scope**, the bundle identifiers allowed for this
-  call.
-- **The agent** checks that scope against the real screen right before each
-  event: the frontmost app for keys and typing, and the window under the
-  point for clicks. It refuses with a typed `OutOfScope { app }` when they
-  don't match. Checking at the last moment closes the gap a daemon-side
+- **The daemon** knows the request's action class and the session's
+  grants, not which app it will reach. It sends the agent the call with its
+  **scope**: the bundle identifiers the session is allowed for that class.
+- **The agent** checks that scope against the real screen right before it
+  acts: the frontmost app for keys, typing, snapshots and an unfiltered
+  screenshot; the window under the point for clicks, both ends of a drag,
+  and scrolls; the element's process for `act`. It refuses, having done
+  nothing, with a typed `OutOfScope` naming the app. A click on the menu
+  bar is refused as unsupported: the window server draws every app's menus
+  there, so nothing ties the point to one app. Menus are reached through
+  their elements instead.
+- **The daemon asks** about the app an `OutOfScope` names, in this Mac's
+  turn, and runs the call again with the wider scope once it is allowed, up
+  to three attempts in all. A `wait_for` asks the same way when the app it
+  watches comes to the front. Checking at the last moment closes the gap a daemon-side
   check would leave. A `cmd+tab` or a window that pops up between snapshot
   and click can't carry the agent's input into an app nobody allowed.
 - **Screenshots** of `this-mac` are taken with a ScreenCaptureKit content
@@ -138,8 +151,9 @@ acts:
   app the agent isn't allowed to see never appears in a screenshot, so
   nothing has to blur or redact it afterwards.
 
-The scope travels as a new field on the agent's input, action and capture
-requests, under a new capability. Golden images keep their older agent and
+The scope travels on the agent's request envelope (`AgentRequest.scope`),
+under `CAPABILITY_APP_SCOPE`; an agent given a scope refuses `exec` and the
+file requests outright. Golden images keep their older agent and
 never see the field. The host's agent always comes from the current install,
 so it supports it.
 
@@ -222,7 +236,7 @@ land on one branch, `host-mode`.
    `doppel mcp --machine this-mac` can `status` and `snapshot` the real Mac
    after one approval, and `stop`, `rollback` and `via: "host"` are refused
    with a reason.
-2. **Consent by app and action.** Action classes, per-app grants, `Ask`
+2. **Consent by app and action (built).** Action classes, per-app grants, `Ask`
    holding the queue, prompts that ignore synthetic input, scope enforced in
    the agent, and filtered screenshots. Done when: an agent allowed only
    Look and Act in TextEdit can type there, and is refused, with the app

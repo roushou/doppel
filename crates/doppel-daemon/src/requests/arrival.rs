@@ -113,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn on_this_mac_a_look_needs_a_grant_and_what_only_a_vm_can_do_is_refused() {
+    fn on_this_mac_a_look_or_an_act_needs_a_grant_and_what_only_a_vm_can_do_is_refused() {
         let snapshot = daemon::TakeSnapshot {
             name: "this-mac".into(),
             ..Default::default()
@@ -139,7 +139,7 @@ mod tests {
                 ..Default::default()
             }
             .into_operation(),
-            daemon::SendInput {
+            daemon::RunProgram {
                 name: "this-mac".into(),
                 ..Default::default()
             }
@@ -154,6 +154,14 @@ mod tests {
             let refused = Arrival::of(Some(&refused)).unwrap_err();
             assert!(matches!(refused, Refusal::Unsupported(_)), "{refused:?}");
         }
+        let input = daemon::SendInput {
+            name: "this-mac".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            Arrival::of(Some(&input.into_operation())).unwrap().needs,
+            Some(Class::Act)
+        );
         let shot = daemon::TakeScreenshot {
             name: "this-mac".into(),
             via: daemon::Via::Agent as i32,

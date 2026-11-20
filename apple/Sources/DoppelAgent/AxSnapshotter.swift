@@ -22,6 +22,8 @@ final class AxSnapshotter {
 
     private struct Retained {
         let id: UInt64
+        /// The app its elements belong to.
+        let pid: pid_t
         let elements: [AXUIElement]
         let roles: [String]
     }
@@ -53,9 +55,10 @@ final class AxSnapshotter {
 
     // MARK: Snapshot
 
-    func snapshot(_ request: Doppel_Agent_V1_TakeAxSnapshot) throws -> Doppel_Agent_V1_AxSnapshot {
+    func snapshot(_ request: Doppel_Agent_V1_TakeAxSnapshot, scope: AppScope?) throws -> Doppel_Agent_V1_AxSnapshot {
         guard AXIsProcessTrusted() else { throw AgentError.permissionMissing(.accessibility) }
         let (app, _) = try Self.root(for: request)
+        try scope?.check(pid: app.pid)
         if exposeTree(of: app.pid), Self.isElectron(app.pid) {
             let until = DispatchTime.now() + Self.exposeWait
             while DispatchTime.now() < until {
@@ -98,7 +101,7 @@ final class AxSnapshotter {
         nextID += 1
         // A person's look keeps nothing: the snapshots an agent acts on stay.
         if request.retention != .observation {
-            snapshots.append(Retained(id: id, elements: elements, roles: roles))
+            snapshots.append(Retained(id: id, pid: app.pid, elements: elements, roles: roles))
             if snapshots.count > Self.retained { snapshots.removeFirst(snapshots.count - Self.retained) }
         }
         return .with {
@@ -326,9 +329,10 @@ final class AxSnapshotter {
         return nil
     }
 
-    func perform(_ request: Doppel_Agent_V1_PerformAxAction) throws {
+    func perform(_ request: Doppel_Agent_V1_PerformAxAction, scope: AppScope?) throws {
         let stale = AgentError.staleReference(snapshotID: request.snapshotID, nodeIndex: request.nodeIndex)
         guard let snapshot = snapshots.last(where: { $0.id == request.snapshotID }) else { throw stale }
+        try scope?.check(pid: snapshot.pid)
         let index = Int(request.nodeIndex)
         guard index < snapshot.elements.count else {
             throw AgentError.invalidArgument(field: "node_index", reason: "snapshot has \(snapshot.elements.count) nodes")

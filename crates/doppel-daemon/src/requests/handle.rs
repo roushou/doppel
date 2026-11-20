@@ -28,8 +28,9 @@ const LIFECYCLE: &str = "Doppel never starts, stops, pauses or deletes this Mac"
 /// Why this Mac refuses checkpoints.
 const NO_CHECKPOINTS: &str =
     "this Mac has no checkpoints: it can't checkpoint, roll back, restore or fork";
-/// Why this Mac refuses what changes it, for now.
-const LOOK_ONLY: &str = "on this Mac, agents can only look for now: input, actions, programs and files aren't available";
+/// Why this Mac refuses programs and files, for now: they reach the whole
+/// Mac, which no app's grant covers.
+const WHOLE_MAC: &str = "on this Mac, agents can't run programs or touch files yet: they reach the whole Mac, beyond any app the person allowed";
 
 /// What a request does when the machine it names is this Mac.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,7 +497,8 @@ impl Handle for daemon::GetMachineReport {
     }
 
     fn on_this_mac(&self) -> OnThisMac {
-        OnThisMac::Needs(Class::Look)
+        // Its status, display and frontmost app: no app's content.
+        OnThisMac::Free
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -580,7 +582,7 @@ impl Handle for daemon::SendInput {
     }
 
     fn on_this_mac(&self) -> OnThisMac {
-        OnThisMac::Unsupported(LOOK_ONLY)
+        OnThisMac::Needs(Class::Act)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -632,7 +634,7 @@ impl Handle for daemon::ActOnElement {
     }
 
     fn on_this_mac(&self) -> OnThisMac {
-        OnThisMac::Unsupported(LOOK_ONLY)
+        OnThisMac::Needs(Class::Act)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -714,7 +716,7 @@ impl Handle for daemon::RunProgram {
     }
 
     fn on_this_mac(&self) -> OnThisMac {
-        OnThisMac::Unsupported(LOOK_ONLY)
+        OnThisMac::Unsupported(WHOLE_MAC)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -740,7 +742,7 @@ impl Handle for daemon::ReadGuestFile {
     }
 
     fn on_this_mac(&self) -> OnThisMac {
-        OnThisMac::Unsupported(LOOK_ONLY)
+        OnThisMac::Unsupported(WHOLE_MAC)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -766,7 +768,7 @@ impl Handle for daemon::WriteGuestFile {
     }
 
     fn on_this_mac(&self) -> OnThisMac {
-        OnThisMac::Unsupported(LOOK_ONLY)
+        OnThisMac::Unsupported(WHOLE_MAC)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(

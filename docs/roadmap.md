@@ -113,7 +113,13 @@ on the `host-mode` branch.
   an MCP session's `status`, `snapshot`, `screenshot` and `wait_for` after
   one approval, and `stop`, `rollback`, `click`, `exec` and `via: "host"`
   refused with why. The Deny answer is tested only without a person.
-- Next: step 2, consent by app and action.
+- Step 2 (consent by app and action) is built: Look and Act grants per
+  app, asked when a call first reaches an app; the scope enforced in the
+  agent right before it acts; screenshots filtered to allowed apps. Checked
+  live: typing in TextEdit once it was allowed, a click into another app
+  held until the person answered, screenshots showing TextEdit alone, and
+  the menu bar refused. The Deny answer is tested only without a person.
+- Next: step 3, watching and taking over.
 
 ### 6. Fleets
 

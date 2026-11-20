@@ -8,6 +8,7 @@
 
 use std::time::Instant;
 
+use doppel_desktop::agent::AppScope;
 use doppel_desktop::deadline::Deadline;
 use doppel_machine::machine::{MachineKind, MachineName};
 use doppel_protocol::transport::{Cancel, Slept, Waited, Wakeup};
@@ -24,6 +25,9 @@ use super::{MachineError, Machines};
 #[derive(Debug)]
 pub struct AgentConnection<C> {
     client: Option<AgentClient<C>>,
+    /// The apps its requests may touch (this Mac's), applied to every
+    /// client it opens.
+    scope: Option<AppScope>,
 }
 
 /// How an [`AgentConnection::pause`] ended.
@@ -80,7 +84,10 @@ impl<C: Clock, F: Filesystem> Machines<C, F> {
 
 impl<C> Default for AgentConnection<C> {
     fn default() -> Self {
-        Self { client: None }
+        Self {
+            client: None,
+            scope: None,
+        }
     }
 }
 
@@ -96,13 +103,14 @@ impl<C: Clock + Clone> AgentConnection<C> {
         machine: &MachineName,
         by: Deadline,
     ) -> Result<&mut AgentClient<C>, MachineError> {
-        let client = match self.client.take() {
+        let mut client = match self.client.take() {
             Some(open) if open.is_open() => open,
             Some(_) | None => match MachineKind::of(machine) {
                 MachineKind::Vm(vm) => machines.machine(&vm).running(by)?.connect_agent(by)?,
                 MachineKind::ThisMac => machines.this_mac().connect_agent(by)?,
             },
         };
+        client.set_scope(self.scope.clone());
         Ok(self.client.insert(client))
     }
 
@@ -121,7 +129,8 @@ impl<C: Clock + Clone> AgentConnection<C> {
         let result = request(self.client(machines, machine, by)?, by);
         match &result {
             // Refused before it was sent: the connection is fine.
-            Ok(_) | Err(AgentError::Remote(_) | AgentError::CannotObserve) => {}
+            Ok(_)
+            | Err(AgentError::Remote(_) | AgentError::CannotObserve | AgentError::CannotScope) => {}
             Err(
                 AgentError::VersionMismatch { .. }
                 | AgentError::Io(_)
@@ -135,6 +144,11 @@ impl<C: Clock + Clone> AgentConnection<C> {
             ) => self.close(),
         }
         Ok(result?)
+    }
+
+    /// Keeps its requests to `scope`'s apps from now on, or to none.
+    pub fn keep_to(&mut self, scope: Option<AppScope>) {
+        self.scope = scope;
     }
 
     /// Drops the connection: the guest is about to change under it (a
@@ -249,6 +263,7 @@ mod tests {
         (
             AgentConnection {
                 client: Some(client),
+                scope: None,
             },
             theirs,
         )

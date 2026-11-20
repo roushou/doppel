@@ -1,5 +1,5 @@
 use doppel_desktop::agent::{
-    AgentStatus, BundleId, GuestEvent, Permission, ProcessId, RunningApp, Session,
+    AgentStatus, AppScope, BundleId, GuestEvent, Permission, ProcessId, RunningApp, Session,
 };
 use doppel_desktop::geometry::Size;
 use doppel_desktop::screen::{ImageFormat, Screenshot};
@@ -117,6 +117,14 @@ impl From<Size> for common::Size {
         Self {
             width: display.width(),
             height: display.height(),
+        }
+    }
+}
+
+impl From<&AppScope> for agent::AppScope {
+    fn from(scope: &AppScope) -> Self {
+        Self {
+            bundle_ids: scope.apps().map(|app| app.as_str().to_owned()).collect(),
         }
     }
 }

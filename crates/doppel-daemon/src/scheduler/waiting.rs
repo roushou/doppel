@@ -24,6 +24,7 @@ use super::{
 use crate::call_events::SessionCall;
 use crate::consent::{self, Class, Decision};
 use crate::recording::Recordings;
+use doppel_desktop::agent::{AppScope, BundleId};
 use doppel_host::machines::AgentConnection;
 
 /// The scheduler with its waiting threads, shared by every connection.
@@ -178,6 +179,7 @@ impl Waiting {
             _hook: hook,
             began: OnceLock::new(),
             session_call: OnceLock::new(),
+            scope: Mutex::new(None),
         }
     }
 
@@ -231,12 +233,22 @@ impl Waiting {
         self.state().scheduler.list()
     }
 
-    pub(crate) fn consent(&self, id: SessionId, class: Class) -> Decision {
-        self.state().scheduler.consent(id, class)
+    pub(crate) fn consent(&self, id: SessionId, class: Class, app: &BundleId) -> Decision {
+        self.state().scheduler.consent(id, class, app)
     }
 
-    pub(crate) fn answer(&self, id: SessionId, class: Class, answer: consent::Answer) {
-        self.state().scheduler.answer(id, class, answer);
+    pub(crate) fn scope(&self, id: SessionId, class: Class) -> AppScope {
+        self.state().scheduler.scope(id, class)
+    }
+
+    pub(crate) fn answer(
+        &self,
+        id: SessionId,
+        class: Class,
+        app: BundleId,
+        answer: consent::Answer,
+    ) {
+        self.state().scheduler.answer(id, class, app, answer);
     }
 
     pub(crate) fn holds(&self, by: ConnectionId, machine: &MachineName) -> bool {
@@ -319,9 +331,25 @@ pub(crate) struct Call {
     /// The session call it is, once cleared to run: its first turn is told
     /// as an event of it.
     session_call: OnceLock<Arc<SessionCall>>,
+    /// The apps it may see or touch on this Mac, when it is kept to some
+    /// (see [`crate::consent`]): set before each attempt, read at each turn.
+    scope: Mutex<Option<AppScope>>,
 }
 
 impl Call {
+    /// Keeps the call to `scope`'s apps from its next turn on.
+    pub(crate) fn keep_to(&self, scope: Option<AppScope>) {
+        *self.scope.lock().unwrap_or_else(PoisonError::into_inner) = scope;
+    }
+
+    /// The apps it may touch, if it is kept to some.
+    pub(crate) fn scope(&self) -> Option<AppScope> {
+        self.scope
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub(crate) const fn cancel(&self) -> &Cancel {
         &self.cancel
     }

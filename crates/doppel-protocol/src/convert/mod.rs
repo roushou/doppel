@@ -4,7 +4,7 @@
 //! are `From` because a valid domain value always has a wire form.
 
 use doppel_desktop::agent::AgentReport;
-use doppel_desktop::agent::Permission;
+use doppel_desktop::agent::{BundleId, Permission, ProcessId, RunningApp};
 use doppel_desktop::ax::tree::{SnapshotScope, SnapshotSpec};
 use doppel_desktop::input::Via;
 use doppel_desktop::outcome::{Certainty, Failure};
@@ -776,6 +776,9 @@ pub enum RemoteError {
     InvalidState(String),
     #[error("internal error: {0}")]
     Internal(String),
+    /// A scoped request would have landed in this app, outside its scope.
+    #[error("{} isn't among the apps this request may touch", .0.name)]
+    OutOfScope(RunningApp),
     #[error("unrecognized error from a newer peer")]
     Unrecognized,
 }
@@ -789,7 +792,8 @@ impl Failure for RemoteError {
             | Self::InvalidArgument { .. }
             | Self::StaleReference { .. }
             | Self::Unsupported(_)
-            | Self::InvalidState(_) => Certainty::NotDone,
+            | Self::InvalidState(_)
+            | Self::OutOfScope(_) => Certainty::NotDone,
             Self::Timeout { .. } | Self::Internal(_) | Self::Unrecognized => Certainty::MaybeDone,
         }
     }
@@ -816,6 +820,11 @@ impl From<common::Error> for RemoteError {
             Some(Kind::Unsupported(e)) => Self::Unsupported(e.what),
             Some(Kind::InvalidState(e)) => Self::InvalidState(e.reason),
             Some(Kind::Internal(e)) => Self::Internal(e.message),
+            Some(Kind::OutOfScope(e)) => Self::OutOfScope(RunningApp {
+                pid: ProcessId::new(e.pid),
+                bundle_id: BundleId::new(e.bundle_id),
+                name: e.name,
+            }),
             None => Self::Unrecognized,
         }
     }

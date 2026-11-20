@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use crate::agent_install::plan::AgentBuild;
-use doppel_desktop::agent::{AgentStatus, GuestEvent};
+use doppel_desktop::agent::{AgentStatus, AppScope, GuestEvent};
 use doppel_desktop::ax::tree::{ActOn, AxSnapshot, Retention, SnapshotRequest};
 use doppel_desktop::deadline::Deadline;
 use doppel_desktop::exec::{ExecOutput, ExecRequest};
@@ -20,7 +20,7 @@ use doppel_desktop::outcome::{Certainty, Failure};
 use doppel_desktop::screen::Screenshot;
 use doppel_machine::screen_probe::Probe;
 use doppel_protocol::convert::{ParseError, RemoteError};
-use doppel_protocol::exchange::{EventLimit, ExchangeConfig, ExchangeError};
+use doppel_protocol::exchange::{AgentCall, EventLimit, ExchangeConfig, ExchangeError};
 use doppel_protocol::frame::{EncodeError, StreamError};
 use doppel_protocol::pb::agent::v1 as agent;
 use doppel_protocol::pb::common::v1 as common;
@@ -62,6 +62,12 @@ pub enum AgentError {
         "the guest's agent is too old to look without disturbing the agents driving it; update it with `doppel agent install`"
     )]
     CannotObserve,
+    /// A request was to be kept to some apps, and the agent can't check
+    /// that: nothing was sent.
+    #[error(
+        "this Mac's agent is too old to keep a request to the apps you allowed; update it with `doppel host enable`"
+    )]
+    CannotScope,
 }
 
 /// As for the VMM: once a request may have reached the agent, a broken or
@@ -76,9 +82,10 @@ impl Failure for AgentError {
             | Self::Protocol(_)
             | Self::Parse(_)
             | Self::Cancelled => Certainty::MaybeDone,
-            Self::VersionMismatch { .. } | Self::Encode(_) | Self::CannotObserve => {
-                Certainty::NotDone
-            }
+            Self::VersionMismatch { .. }
+            | Self::Encode(_)
+            | Self::CannotObserve
+            | Self::CannotScope => Certainty::NotDone,
             Self::Remote(error) => error.certainty(),
         }
     }
@@ -100,7 +107,8 @@ impl AgentError {
             | Self::Parse(_)
             | Self::Remote(_)
             | Self::Cancelled
-            | Self::CannotObserve => false,
+            | Self::CannotObserve
+            | Self::CannotScope => false,
         }
     }
 }
@@ -140,6 +148,18 @@ pub struct AgentClient<C> {
     /// Whether it answers a look without keeping it.
     observes: Observes,
     probes: Probes,
+    /// Whether it checks a request's scope (its `Hello` lists the capability).
+    scopes: Scopes,
+    /// The apps each request may touch, when set: this Mac's agent.
+    scope: Option<AppScope>,
+}
+
+/// Whether the agent checks a request's [`AppScope`]. An older agent would
+/// ignore one, so a scoped request is never sent to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scopes {
+    Supported,
+    Unsupported,
 }
 
 /// Whether the agent can push events (its `Hello` lists the capability).
@@ -243,12 +263,19 @@ impl<C: Clock> AgentClient<C> {
                     .map_err(|_| AgentError::Protocol("invalid build_id in Hello"))?,
             ),
         };
+        let scopes = if offers(common::Capability::AppScope) {
+            Scopes::Supported
+        } else {
+            Scopes::Unsupported
+        };
         Ok(Self {
             channel,
             peer_build,
             pushes,
             observes,
             probes,
+            scopes,
+            scope: None,
         })
     }
 
@@ -325,6 +352,12 @@ impl<C: Clock> AgentClient<C> {
         }
     }
 
+    /// Keeps every request from now on to `scope`'s apps, or to none when
+    /// `None` (a VM's guest, which is all the agent's).
+    pub fn set_scope(&mut self, scope: Option<AppScope>) {
+        self.scope = scope;
+    }
+
     /// Whether the connection still looks usable: the agent hasn't closed
     /// it (the guest stopped, the agent restarted). Doesn't wait or read.
     #[must_use]
@@ -388,7 +421,13 @@ impl<C: Clock> AgentClient<C> {
     /// Sends a request and waits for its response. Events pushed meanwhile
     /// are queued for [`Self::next_event`].
     fn call(&mut self, operation: Operation, by: Deadline) -> Result<Outcome, AgentError> {
-        match self.channel.call(operation, by)?.response.outcome {
+        let scope = match (&self.scope, self.scopes) {
+            (None, _) => None,
+            (Some(scope), Scopes::Supported) => Some(agent::AppScope::from(scope)),
+            (Some(_), Scopes::Unsupported) => return Err(AgentError::CannotScope),
+        };
+        let call = AgentCall { operation, scope };
+        match self.channel.call(call, by)?.response.outcome {
             Some(Outcome::Error(error)) => Err(RemoteError::from(error).into()),
             Some(outcome) => Ok(outcome),
             None => Err(AgentError::Protocol("response without outcome")),
@@ -588,6 +627,7 @@ mod tests {
     //! The client against a scripted fake agent on a socketpair.
     use std::thread;
 
+    use doppel_desktop::agent::BundleId;
     use doppel_desktop::geometry::Point;
     use doppel_desktop::input::Input;
 
@@ -705,6 +745,52 @@ mod tests {
         assert_eq!(
             *asked.lock().unwrap(),
             vec![agent::Retention::Observation as i32]
+        );
+    }
+
+    #[test]
+    fn a_scoped_request_reaches_only_an_agent_that_checks_scopes() {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let agent = |capabilities: Vec<i32>| {
+            let sent = sent.clone();
+            fake_agent(
+                frame(agent::agent_frame::Kind::Hello(common::Hello {
+                    protocol_version: <doppel_protocol::pb::agent::v1::AgentFrame as doppel_protocol::exchange::Protocol>::VERSION,
+                    capabilities,
+                    ..Default::default()
+                })),
+                move |request| {
+                    sent.lock().unwrap().push(request.scope);
+                    respond(request.id, Outcome::Done(agent::Done {}))
+                },
+            )
+        };
+        let text_edit = AppScope::new(BundleId::new("com.apple.TextEdit"));
+        let mut old = AgentClient::connect(agent(Vec::new()), SystemClock, soon()).unwrap();
+        old.set_scope(Some(text_edit.clone()));
+        assert!(matches!(
+            old.input(&Input::Type("x".into()), soon()),
+            Err(AgentError::CannotScope)
+        ));
+        let mut new = AgentClient::connect(
+            agent(vec![common::Capability::AppScope as i32]),
+            SystemClock,
+            soon(),
+        )
+        .unwrap();
+        new.set_scope(Some(text_edit));
+        new.input(&Input::Type("x".into()), soon()).unwrap();
+        new.set_scope(None);
+        new.input(&Input::Type("y".into()), soon()).unwrap();
+        // The old agent was never asked; the new one got the scope, then none.
+        assert_eq!(
+            *sent.lock().unwrap(),
+            vec![
+                Some(agent::AppScope {
+                    bundle_ids: vec!["com.apple.TextEdit".into()]
+                }),
+                None
+            ]
         );
     }
 

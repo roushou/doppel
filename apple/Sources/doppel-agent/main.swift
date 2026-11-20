@@ -35,7 +35,7 @@ server.serve(hello: .with {
     $0.softwareVersion = "doppel-agent 0.1.0"
     $0.buildID = Agent.buildID
     $0.capabilities = Agent.capabilities
-}, events: events) { operation in await agent.handle(operation) }
+}, events: events) { request in await agent.handle(request) }
 
 let granted = MainActor.assumeIsolated { Agent.grantedPermissions }
 print("doppel-agent \(Agent.buildID.isEmpty ? "(bare binary)" : "build \(Agent.buildID)") listening on \(listener); granted: \(granted.isEmpty ? "none" : granted.map { "\($0)" }.joined(separator: ", "))")

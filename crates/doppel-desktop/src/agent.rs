@@ -1,5 +1,6 @@
 //! What the guest agent reports about its session.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -71,7 +72,7 @@ impl fmt::Display for ProcessId {
 
 /// An app's bundle identifier, as macOS reports it (`com.apple.TextEdit`).
 /// Never empty: a process without one has none.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BundleId(String);
 
 impl BundleId {
@@ -99,6 +100,28 @@ impl std::ops::Deref for BundleId {
 impl fmt::Display for BundleId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// The apps a request may see or touch, by bundle identifier: the agent
+/// refuses one that would land anywhere else. Empty, it may touch no app.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppScope(BTreeSet<BundleId>);
+
+impl AppScope {
+    #[must_use]
+    pub fn new(apps: impl IntoIterator<Item = BundleId>) -> Self {
+        Self(apps.into_iter().collect())
+    }
+
+    #[must_use]
+    pub fn contains(&self, app: &BundleId) -> bool {
+        self.0.contains(app)
+    }
+
+    /// Its apps, in order.
+    pub fn apps(&self) -> impl Iterator<Item = &BundleId> {
+        self.0.iter()
     }
 }
 

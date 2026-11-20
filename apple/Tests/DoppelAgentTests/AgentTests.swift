@@ -5,6 +5,36 @@ import DoppelKeys
 import DoppelWire
 @testable import DoppelAgent
 
+extension Agent {
+    /// An unscoped request with this operation, as a VM's host sends.
+    func handle(_ operation: Doppel_Agent_V1_AgentRequest.OneOf_Operation?) async -> Outcome {
+        await handle(.with { $0.operation = operation })
+    }
+}
+
+@Test @MainActor func aScopedRequestCantRunAProgramOrTouchAFile() async {
+    let agent = Agent()
+    let scoped = { (operation: Doppel_Agent_V1_AgentRequest.OneOf_Operation) in
+        Doppel_Agent_V1_AgentRequest.with { $0.operation = operation; $0.scope = .with { $0.bundleIds = ["com.apple.TextEdit"] } }
+    }
+    for operation in [Doppel_Agent_V1_AgentRequest.OneOf_Operation.exec(.init()), .readFile(.init()), .writeFile(.init())] {
+        guard case .error(let error) = await agent.handle(scoped(operation)), case .unsupported = error.kind else {
+            Issue.record("\(operation) ran with a scope"); continue
+        }
+    }
+}
+
+@Test func aScopeRefusesAppsOutsideItAndTheAgentItself() {
+    let scope = AppScope(.with { $0.bundleIds = ["com.apple.TextEdit", ""] })
+    #expect(scope.bundleIDs == ["com.apple.TextEdit"])
+    // launchd: no app, no bundle id, so no scope can name it.
+    do { try scope.check(pid: 1); Issue.record("pid 1 passed") } catch AgentError.outOfScope(let app) {
+        #expect(app.pid == 1 && app.bundleID.isEmpty)
+    } catch { Issue.record("\(error)") }
+    do { try scope.check(pid: getpid()); Issue.record("the agent passed") } catch AgentError.invalidArgument {
+    } catch { Issue.record("\(error)") }
+}
+
 @Test func virtualKeysCoverUSLayout() {
     #expect(VirtualKey(character: "a") == VirtualKey(code: 0))
     #expect(VirtualKey(character: "A") == VirtualKey(code: 0, needsShift: true))

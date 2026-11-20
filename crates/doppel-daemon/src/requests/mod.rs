@@ -10,12 +10,14 @@ pub(crate) mod operations;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::Arc;
 
+use doppel_desktop::agent::RunningApp;
 use doppel_desktop::ax::refs::SnapshotRefs;
 use doppel_desktop::ax::tree::{SnapshotScope, SnapshotSpec};
 use doppel_desktop::input::Via;
 use doppel_desktop::mark::{Mark, MarkAt};
 use doppel_desktop::outcome::{Failure, Unconfirmed};
 use doppel_desktop::screen::ScreenshotSize;
+use doppel_host::agent::AgentError;
 use doppel_host::capabilities::WallClock;
 use doppel_host::files::Filesystem;
 use doppel_host::login::AwaitDesktopError;
@@ -23,7 +25,7 @@ use doppel_host::machines::{CheckpointReport, Listing, MachineError, StopReport,
 use doppel_machine::bundle::CheckpointLabel;
 use doppel_machine::checkpoint::{Aftermath, Checkpoint, GuestSync};
 use doppel_machine::machine::MachineName;
-use doppel_protocol::convert::{Micros, ParseError};
+use doppel_protocol::convert::{Micros, ParseError, RemoteError};
 use doppel_protocol::pb::agent::v1 as agent;
 use doppel_protocol::pb::common::v1 as common;
 use doppel_protocol::pb::daemon::v1 as daemon;
@@ -38,14 +40,15 @@ use doppel_gateway::{ChangeError, Token, TokenDigest, TokenId, TokenLabel, Ttl};
 use crate::activity;
 use crate::call_events::Traced;
 use crate::call_events::{Answered, CallEvent, SessionCall};
+use crate::consent::Class;
 use crate::recording::library::{Library, LibraryError, RecordingId, TraceLine};
 use crate::recording::{self, Recordings};
 use crate::requests::arrival::Arrival;
 use crate::requests::forks::PlanError;
 use crate::requests::handle::Handle;
 use crate::requests::operations::{ForkStart, ForksError, TemporaryMachineError};
-use crate::scheduler::Call;
 use crate::scheduler::session::SessionState;
+use crate::scheduler::{Call, SessionId};
 use crate::scheduler::{Cancelled, Cleared, HandedBack, HeldUp};
 use crate::web::tokens::TokenFileError;
 use crate::web::{WebPort, WebSetting, WebStatus};
@@ -62,6 +65,13 @@ pub(crate) enum Refusal {
     State(String),
     /// It can't run on the machine it names, and why.
     Unsupported(&'static str),
+    /// On this Mac, it would have landed in an app its call isn't kept to,
+    /// and did nothing: the person can be asked about the app. Its failure
+    /// is what the client is told otherwise.
+    OutOfScope {
+        app: RunningApp,
+        failure: daemon::MachineFailure,
+    },
 }
 
 impl Refusal {
@@ -127,6 +137,7 @@ impl Refusal {
                     reason,
                 })),
             }),
+            Self::OutOfScope { failure, .. } => Outcome::MachineFailure(failure),
             Self::Unsupported(why) => Outcome::Error(common::Error {
                 kind: Some(common::error::Kind::Unsupported(common::Unsupported {
                     what: why.into(),
@@ -138,7 +149,14 @@ impl Refusal {
 
 impl From<CallError> for Refusal {
     fn from(error: CallError) -> Self {
-        Self::failed(&error)
+        if let CallError::Agent(AgentError::Remote(RemoteError::OutOfScope(app))) = &error {
+            Self::OutOfScope {
+                app: app.clone(),
+                failure: Self::failure(&error),
+            }
+        } else {
+            Self::failed(&error)
+        }
     }
 }
 
@@ -252,18 +270,15 @@ where
                 return (Refusal::from(CallError::Cancelled).outcome(), None);
             }
         };
-        // On this Mac, the person allows it first: asked once a session.
-        if let Some(class) = needs
-            && let Err(error) = self.consent(session, class, call)
-        {
-            return (Refusal::from(error).outcome(), note);
-        }
         call.is_session_call(Arc::clone(&session_call));
         self.publish(&CallEvent::Running {
             call: &session_call,
         });
         let ran_from = self.machines.clock().now();
-        let outcome = self.respond(request.operation, call, link);
+        let outcome = match needs {
+            Some(class) => self.on_this_mac(request.operation, session, class, call, link),
+            None => self.respond(request.operation, call, link),
+        };
         self.publish(&CallEvent::Ended {
             call: &session_call,
             ran_from,
@@ -425,24 +440,66 @@ where
         call: &Call,
         link: &Link,
     ) -> Outcome {
+        self.attempt(operation, call, link)
+            .unwrap_or_else(Refusal::outcome)
+    }
+
+    /// Runs one request: its outcome, or why it was refused.
+    fn attempt(
+        &self,
+        operation: Option<Operation>,
+        call: &Call,
+        link: &Link,
+    ) -> Result<Outcome, Refusal> {
         // Prost leaves it unset for an operation this build doesn't know.
         let Some(operation) = operation else {
-            return Outcome::Error(common::Error {
-                kind: Some(common::error::Kind::Unsupported(common::Unsupported {
-                    what: "an operation this daemon doesn't know; is it older than the client?"
-                        .into(),
-                })),
-            });
+            return Err(Refusal::Unsupported(
+                "an operation this daemon doesn't know; is it older than the client?",
+            ));
         };
         with_operation!(operation, request => self.run(request, call, link))
     }
 
     /// Runs one kind of request; its answer is the outcome that kind gets.
-    fn run<R: Handle>(&self, request: R, call: &Call, link: &Link) -> Outcome {
+    fn run<R: Handle>(&self, request: R, call: &Call, link: &Link) -> Result<Outcome, Refusal> {
         request
             .named()
             .and_then(|named| request.run(named, self, call, link))
-            .map_or_else(Refusal::outcome, R::answer)
+            .map(R::answer)
+    }
+
+    /// Runs a session's request on this Mac, kept to the apps the person
+    /// allowed it in `class`. One that would land in another app did
+    /// nothing; the person is asked about that app, and it runs again,
+    /// kept to the apps allowed now, a few times at most (the screen may
+    /// have changed meanwhile).
+    fn on_this_mac(
+        &self,
+        operation: Option<Operation>,
+        session: SessionId,
+        class: Class,
+        call: &Call,
+        link: &Link,
+    ) -> Outcome {
+        const ATTEMPTS: usize = 3;
+        let mut refused = None;
+        for _ in 0..ATTEMPTS {
+            call.keep_to(Some(self.scheduler.scope(session, class)));
+            match self.attempt(operation.clone(), call, link) {
+                Ok(outcome) => return outcome,
+                Err(Refusal::OutOfScope { app, failure }) => {
+                    if let Err(error) = self.consent(session, class, &app, call) {
+                        return Refusal::from(error).outcome();
+                    }
+                    refused = Some(failure);
+                }
+                Err(refusal) => return refusal.outcome(),
+            }
+        }
+        refused.map_or_else(
+            || Refusal::Unsupported("nothing was attempted").outcome(),
+            Outcome::MachineFailure,
+        )
     }
 
     pub(super) fn status_request(

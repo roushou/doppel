@@ -525,8 +525,26 @@ impl Protocol for vmm::VmmFrame {
     }
 }
 
+/// An agent request: its operation, and the apps it may see or touch when
+/// it is scoped (this Mac's agent); unscoped, nothing is checked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentCall {
+    pub operation: agent::agent_request::Operation,
+    pub scope: Option<agent::AppScope>,
+}
+
+/// An unscoped call.
+impl From<agent::agent_request::Operation> for AgentCall {
+    fn from(operation: agent::agent_request::Operation) -> Self {
+        Self {
+            operation,
+            scope: None,
+        }
+    }
+}
+
 impl Protocol for agent::AgentFrame {
-    type Request = agent::agent_request::Operation;
+    type Request = AgentCall;
     type Response = agent::AgentResponse;
     type Event = agent::AgentEvent;
 
@@ -542,11 +560,12 @@ impl Protocol for agent::AgentFrame {
         }
     }
 
-    fn request(id: RequestId, operation: Self::Request) -> Self {
+    fn request(id: RequestId, call: Self::Request) -> Self {
         Self {
             kind: Some(agent::agent_frame::Kind::Request(agent::AgentRequest {
                 id: id.get(),
-                operation: Some(operation),
+                operation: Some(call.operation),
+                scope: call.scope,
             })),
         }
     }

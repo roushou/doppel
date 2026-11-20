@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 use doppel_machine::machine::MachineName;
 
+use doppel_desktop::agent::{AppScope, BundleId};
+
 use crate::consent::{Answer, Class, Decision, Grants};
 
 #[cfg(test)]
@@ -230,19 +232,27 @@ impl Scheduler {
         id
     }
 
-    /// Whether `id` may act in `class` on this Mac. A session that has
-    /// gone is refused.
-    pub(crate) fn consent(&self, id: SessionId, class: Class) -> Decision {
-        self.sessions
-            .get(&id)
-            .map_or(Decision::Refused, |session| session.grants.decide(class))
+    /// Whether `id` may act in `class` in `app` on this Mac. A session that
+    /// has gone is refused.
+    pub(crate) fn consent(&self, id: SessionId, class: Class, app: &BundleId) -> Decision {
+        self.sessions.get(&id).map_or(Decision::Refused, |session| {
+            session.grants.decide(class, app)
+        })
     }
 
-    /// Records the person's answer about `class` for `id`, if it's still
-    /// open.
-    pub(crate) fn answer(&mut self, id: SessionId, class: Class, answer: Answer) {
+    /// The apps `id` may act in, in `class`: none once it has gone.
+    pub(crate) fn scope(&self, id: SessionId, class: Class) -> AppScope {
+        self.sessions
+            .get(&id)
+            .map(|session| session.grants.scope(class))
+            .unwrap_or_default()
+    }
+
+    /// Records the person's answer about `class` in `app` for `id`, if it's
+    /// still open.
+    pub(crate) fn answer(&mut self, id: SessionId, class: Class, app: BundleId, answer: Answer) {
         if let Some(session) = self.sessions.get_mut(&id) {
-            session.grants.answer(class, answer);
+            session.grants.answer(class, app, answer);
         }
     }
 

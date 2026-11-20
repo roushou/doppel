@@ -37,6 +37,18 @@ message AgentRequest {
     // Answered with ConsentAnswer. Needs CAPABILITY_CONSENT.
     AskConsent ask_consent = 21;
   }
+  // Set, the apps this request may see or touch (CAPABILITY_APP_SCOPE). The
+  // agent checks the app a capture, input, snapshot or action lands in
+  // right before it acts, and refuses with OutOfScope, having done nothing,
+  // when it isn't one of them; a capture shows only their windows. Exec and
+  // the file requests can't be scoped, and are refused with a scope. Unset,
+  // nothing is checked: a VM's guest is all the agent's.
+  AppScope scope = 3;
+}
+
+message AppScope {
+  // Bundle identifiers. Empty: no app.
+  repeated string bundle_ids = 1;
 }
 
 message AgentResponse {

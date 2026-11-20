@@ -65,7 +65,7 @@ private final class QuestionPanel: NSPanel {
 
         let heading = NSTextField(wrappingLabelWithString: "Allow \(client) to \(action)?")
         heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        let detail = NSTextField(wrappingLabelWithString: "Until its session ends. It can only look: it can't click, type or run anything.")
+        let detail = NSTextField(wrappingLabelWithString: "Until its session ends, in this app only. It can't run programs or open files.")
         detail.textColor = .secondaryLabelColor
         let deny = HumanButton(title: "Deny") { [answered] in answered(.deny) }
         let allow = HumanButton(title: "Allow for This Session") { [answered] in answered(.allowForSession) }

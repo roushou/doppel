@@ -2,7 +2,7 @@
 //! blocks until it's done. They speak in machines, not tools: refs,
 //! rendering and the model's vocabulary belong to the MCP side.
 
-use doppel_desktop::agent::AgentReport;
+use doppel_desktop::agent::{AgentReport, RunningApp};
 use doppel_desktop::ax::tree::{ActOn, AxSnapshot, Menus, Scope, SnapshotRequest};
 use doppel_desktop::ax::tree::{SnapshotScope, SnapshotSpec};
 use doppel_desktop::deadline::Deadline;
@@ -87,15 +87,19 @@ pub enum CallError {
     /// session.
     #[error(
         "the person at this Mac didn't allow this session to {}; ask them, rather than retrying. A new session asks again",
-        .0.described()
+        .class.described(app)
     )]
-    NotAllowed(Class),
+    NotAllowed { class: Class, app: String },
     /// Nobody answered the question in time.
     #[error(
         "nobody at this Mac answered whether this session may {}; the next call asks again",
-        .0.described()
+        .class.described(app)
     )]
-    Unanswered(Class),
+    Unanswered { class: Class, app: String },
+    /// No one can allow it: Doppel's own windows, or a process that isn't
+    /// an app.
+    #[error("{0} can't be allowed on this Mac: it's Doppel's own, or not an app")]
+    NotGrantable(String),
     /// Only a session's calls can be allowed on this Mac.
     #[error("only an MCP session (`doppel mcp`) can drive this Mac")]
     NoSession,
@@ -109,8 +113,9 @@ impl Failure for CallError {
             Self::Desktop(error) => error.certainty(),
             Self::NoSuchCheckpoint { .. }
             | Self::Cancelled
-            | Self::NotAllowed(_)
-            | Self::Unanswered(_)
+            | Self::NotAllowed { .. }
+            | Self::Unanswered { .. }
+            | Self::NotGrantable(_)
             | Self::NoSession => Certainty::NotDone,
             // The power-off was asked for; the guest may finish it later.
             Self::StillRunning(_) | Self::RollbackInterrupted { .. } => Certainty::MaybeDone,
@@ -135,7 +140,7 @@ where
     /// `machine`'s turn (see [`Call::turn`]). Consoles are told the call
     /// started at its first.
     fn turn<'s>(&'s self, machine: &MachineName, call: &'s Call) -> Result<Turn<'s, C>, CallError> {
-        let (turn, begun) = call
+        let (mut turn, begun) = call
             .turn(machine, &self.agent_connections, || {
                 self.machines.clock().now()
             })
@@ -147,6 +152,9 @@ where
             }),
             Begun::First(_, None) | Begun::Again => {}
         }
+        // A call on this Mac is kept to the apps the person allowed; any
+        // other is kept to nothing.
+        turn.agent().keep_to(call.scope());
         Ok(turn)
     }
 
@@ -167,8 +175,8 @@ where
         Ok(turn)
     }
 
-    /// Whether `session` may act in `class` on this Mac: what the person
-    /// answered earlier in the session, or, the first time, what they
+    /// Whether `session` may act in `class` in `app` on this Mac: what the
+    /// person answered earlier in the session, or, the first time, what they
     /// answer now. The question is asked in this Mac's turn, so one
     /// question shows at a time, and decided again once the turn comes, in
     /// case another call of the session was answered meanwhile.
@@ -176,19 +184,28 @@ where
         &self,
         session: SessionId,
         class: Class,
+        app: &RunningApp,
         call: &Call,
     ) -> Result<(), CallError> {
-        match self.scheduler.consent(session, class) {
-            Decision::Allowed => return Ok(()),
-            Decision::Refused => return Err(CallError::NotAllowed(class)),
-            Decision::Ask => {}
+        let Some(id) = &app.bundle_id else {
+            return Err(CallError::NotGrantable(app.name.clone()));
+        };
+        let decided = || match self.scheduler.consent(session, class, id) {
+            Decision::Allowed => Some(Ok(())),
+            Decision::Ask => None,
+            Decision::Refused => Some(Err(CallError::NotAllowed {
+                class,
+                app: app.name.clone(),
+            })),
+            Decision::Never => Some(Err(CallError::NotGrantable(app.name.clone()))),
+        };
+        if let Some(decided) = decided() {
+            return decided;
         }
         let this_mac = MachineName::this_mac();
         let mut turn = self.turn(&this_mac, call)?;
-        match self.scheduler.consent(session, class) {
-            Decision::Allowed => return Ok(()),
-            Decision::Refused => return Err(CallError::NotAllowed(class)),
-            Decision::Ask => {}
+        if let Some(decided) = decided() {
+            return decided;
         }
         let question = ConsentQuestion {
             client: self
@@ -196,7 +213,7 @@ where
                 .client(session)
                 .filter(|client| !client.trim().is_empty())
                 .unwrap_or_else(|| "An agent".into()),
-            action: class.described().into(),
+            action: class.described(&app.name),
             timeout: CONSENT_TIMEOUT,
         };
         let by = self.machines.within(CONSENT_TIMEOUT + CALL_TIMEOUT);
@@ -210,11 +227,17 @@ where
             // An answer this build doesn't know allows nothing.
             Consent::Unanswered | Consent::Unrecognized(_) => Answer::Unanswered,
         };
-        self.scheduler.answer(session, class, answer);
+        self.scheduler.answer(session, class, id.clone(), answer);
         match answer {
             Answer::AllowForSession => Ok(()),
-            Answer::Deny => Err(CallError::NotAllowed(class)),
-            Answer::Unanswered => Err(CallError::Unanswered(class)),
+            Answer::Deny => Err(CallError::NotAllowed {
+                class,
+                app: app.name.clone(),
+            }),
+            Answer::Unanswered => Err(CallError::Unanswered {
+                class,
+                app: app.name.clone(),
+            }),
         }
     }
 
@@ -445,7 +468,8 @@ where
     }
 
     /// Waits on accessibility snapshots, taken on the machine's agent
-    /// connection.
+    /// connection. On this Mac, an app in front that the call isn't kept to
+    /// ends the wait with that refusal, so the person can be asked about it.
     pub(crate) fn wait_for(
         &self,
         machine: &MachineName,
@@ -455,7 +479,8 @@ where
     ) -> Result<WaitOutcome<AxSnapshot>, CallError> {
         let mut turn = self.turn(machine, call)?;
         let machines = &self.machines;
-        Self::poll_until(
+        let mut out_of_scope = None;
+        let outcome = Self::poll_until(
             machines,
             turn.agent(),
             call.cancel(),
@@ -465,9 +490,20 @@ where
             }) {
                 Ok(snapshot) => Poll::Seen(snapshot),
                 Err(AgentConnectionError::Connect(error)) => Self::machine_poll(&error),
+                Err(AgentConnectionError::Request(
+                    error @ AgentError::Remote(RemoteError::OutOfScope(_)),
+                )) => {
+                    let reason = error.to_string();
+                    out_of_scope = Some(error);
+                    Poll::Fatal(reason)
+                }
                 Err(AgentConnectionError::Request(error)) => Self::agent_poll(&error),
             },
-        )
+        );
+        match out_of_scope {
+            Some(error) => Err(CallError::Agent(error)),
+            None => outcome,
+        }
     }
 
     /// Polls text recognition on the host.
@@ -809,9 +845,11 @@ where
                 | RemoteError::InvalidArgument { .. }
                 | RemoteError::StaleReference { .. }
                 | RemoteError::Unsupported(_)
+                | RemoteError::OutOfScope(_)
                 | RemoteError::Unrecognized,
             )
             | AgentError::CannotObserve
+            | AgentError::CannotScope
             | AgentError::VersionMismatch { .. }
             | AgentError::Stream(_)
             | AgentError::Encode(_)

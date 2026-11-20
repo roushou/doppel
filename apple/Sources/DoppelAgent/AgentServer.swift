@@ -29,7 +29,7 @@ public enum AgentServerError: Error, Equatable, CustomStringConvertible {
 }
 
 public final class AgentServer: Sendable {
-    public typealias Handler = @Sendable (Doppel_Agent_V1_AgentRequest.OneOf_Operation?) async -> Doppel_Agent_V1_AgentResponse.OneOf_Outcome
+    public typealias Handler = @Sendable (Doppel_Agent_V1_AgentRequest) async -> Doppel_Agent_V1_AgentResponse.OneOf_Outcome
 
     public let listener: Listener
     private let socket: Int32
@@ -137,7 +137,7 @@ final class AgentConnection: @unchecked Sendable {
                     guard send(.with { $0.response.id = request.id; $0.response.done = .init() }) else { return }
                     continue
                 }
-                let outcome = Self.await(watching: fd) { await handler(request.operation) }
+                let outcome = Self.await(watching: fd) { await handler(request) }
                 guard send(.with {
                     $0.response.id = request.id
                     $0.response.outcome = outcome
