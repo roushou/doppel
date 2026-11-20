@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 use doppel_machine::machine::MachineName;
 
+use crate::consent::{Answer, Class, Decision, Grants};
+
 #[cfg(test)]
 mod tests;
 // The blocking side; only it uses locks and channels.
@@ -153,6 +155,8 @@ struct Session {
     state: SessionState,
     /// Notes owed, by machine: how long a person last had it.
     owed: HashMap<MachineName, Duration>,
+    /// What the person allowed it on this Mac.
+    grants: Grants,
 }
 
 #[derive(Debug)]
@@ -220,9 +224,26 @@ impl Scheduler {
                 answered: 0,
                 state: SessionState::Active,
                 owed: HashMap::new(),
+                grants: Grants::default(),
             },
         );
         id
+    }
+
+    /// Whether `id` may act in `class` on this Mac. A session that has
+    /// gone is refused.
+    pub(crate) fn consent(&self, id: SessionId, class: Class) -> Decision {
+        self.sessions
+            .get(&id)
+            .map_or(Decision::Refused, |session| session.grants.decide(class))
+    }
+
+    /// Records the person's answer about `class` for `id`, if it's still
+    /// open.
+    pub(crate) fn answer(&mut self, id: SessionId, class: Class, answer: Answer) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.grants.answer(class, answer);
+        }
     }
 
     /// Forgets a session that failed to open: it never ran a call.

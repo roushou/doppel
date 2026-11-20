@@ -161,6 +161,11 @@ final class AxSnapshotter {
             }
             throw AgentError.invalidState("\(running.localizedName ?? "the frontmost app") has no window; use the app scope")
         case .applicationPid(let pid):
+            // Its own windows (a consent question) are a person's to answer:
+            // no ref to them is ever handed out.
+            guard pid != getpid() else {
+                throw AgentError.invalidArgument(field: "application_pid", reason: "the agent's own windows can't be snapshotted")
+            }
             guard let running = NSRunningApplication(processIdentifier: pid) else {
                 throw AgentError.invalidArgument(field: "application_pid", reason: "no running app with pid \(pid)")
             }

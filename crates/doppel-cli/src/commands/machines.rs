@@ -166,7 +166,7 @@ impl DeleteCmd {
     pub(crate) fn run(self, ctx: &Context) -> Result<Report> {
         use doppel_client::{Listing, StopMode};
         use doppel_machine::lineage::{RecordedLineage, Role};
-        use doppel_machine::vm::Status;
+        use doppel_machine::vm::{ReportedStatus, Status};
         let client = ctx.daemon()?.connect()?;
         let name = self.name;
         let report = client.report(&name, within(CALL_TIMEOUT))?;
@@ -183,8 +183,9 @@ impl DeleteCmd {
                     Listing::Machine { .. } | Listing::Unrecognized(_) => false,
                 });
         let running = match report.status {
-            Status::Live(_) => true,
-            Status::Stopped(_) => false,
+            ReportedStatus::Vm(Status::Live(_)) => true,
+            ReportedStatus::Vm(Status::Stopped(_)) => false,
+            ReportedStatus::ThisMac => bail!("{name} is this Mac, not a VM: it can't be deleted"),
         };
         if running && !self.stop {
             bail!("{name} is running: stop it first (doppel stop {name}), or pass --stop");

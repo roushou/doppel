@@ -1,10 +1,10 @@
 # Host mode (design)
 
 How an agent drives the user's own Mac with the same tools it uses on a VM.
-This is a proposal: nothing below is built yet. The agent can already listen
-on a unix socket (`doppel-agent --socket PATH`), but nothing else exists.
-When a part lands, its text moves into [doppeld.md](doppeld.md) and
-[mcp.md](mcp.md), and this file shrinks to what is still open.
+Step 1 below is built: an MCP session can look at this Mac after one
+approval. The rest is a proposal. What is built is described in
+[doppeld.md](doppeld.md) and [mcp.md](mcp.md) too; this file keeps the
+whole design until the steps are done.
 
 ## What it is for, and what it isn't
 
@@ -33,32 +33,39 @@ mode keeps that definition and stops assuming every machine is a VM:
 | **VM**       | A bundle under `machines/NAME/`, run by a `doppel-vmm`. Everything that exists today.                                                                  |
 | **This Mac** | The Mac the daemon runs on, reached through `doppel-agent` on a unix socket. It has no bundle, checkpoints, lineage, VMM or display stream of its own. |
 
-- **Name:** the machine is called `this-mac`. Tools, `--machine`, the
-  consoles and recordings name it like any other machine, so sessions,
-  queues, takeover and traces work unchanged. `create`, `import` and `fork`
-  refuse `this-mac` as a new machine's name. An existing VM bundle with that
-  name is listed as needing a rename instead of being silently shadowed.
-- **Resolution:** `requests::arrival` already parses the machine a request
-  names, once. It resolves that name to a target, `Target::{Vm(MachineName),
-  ThisMac}`, so handlers receive the kind as well as the name and match on
-  it exhaustively. The name alone never decides behaviour again further down.
-- **Off by default:** `this-mac` exists only after `doppel host enable`.
-  That command installs a LaunchAgent (`dev.doppel.agent`) that runs
-  `Doppel Agent.app --socket <runtime>/agent.socket` in the user's session.
-  `doppel host disable` removes it. While host mode is off, a request
-  naming `this-mac` is refused with a hint to run `doppel host enable`.
+- **Name:** the machine is called `this-mac`. Tools, `--machine` and
+  recordings name it like any other machine, so sessions, queues and traces
+  work unchanged. Every change to a VM bundle goes through a claim, and a
+  claim refuses `this-mac`, so no VM can be made, imported, forked or
+  changed under that name.
+- **Resolution:** `MachineKind::of(name)` resolves a name to
+  `MachineKind::{Vm(MachineName), ThisMac}`. Code that differs by kind
+  matches on it; nothing compares names past that point.
+- **Off by default:** `doppel host enable` unpacks `Doppel Agent.app` into
+  `this-mac/` in the data root and installs a LaunchAgent
+  (`dev.doppel.this-mac-agent`) that keeps it running in the login session
+  on `this-mac/agent.socket`. `doppel host disable` unloads it, keeping the
+  app so macOS keeps its grants. While host mode is off, a call on
+  `this-mac` fails with a hint to run `doppel host enable`.
 - **Grants:** on the real Mac, only the person can grant Accessibility and
   Screen Recording, through System Settings. `doppel agent grant` writes
-  a VM's TCC database offline and never touches the host's. `doppel host
-  enable` opens the right panes, and `status` reports the grants still
+  a VM's TCC database offline and never touches the host's. The agent asks
+  macOS for both when it starts, and `status` reports the grants still
   missing, as it does in a guest.
 
 ### Which tools work where
 
-The rule is decided once, on arrival, as a pure function of the target kind
-and the request (beside the `Traits` each request already has). A call that can't work on `this-mac` is refused before it
-queues, with a typed `Unsupported` reason the model can read. It is never
-skipped silently.
+Each kind of request says what it does on this Mac (`Handle::on_this_mac`):
+it needs a class of grant, it is free (a mark for the people watching), or
+it is unsupported, with why. The default is unsupported, so a new kind of
+request never reaches this Mac by accident. `requests::arrival` reads it
+once: a request that can't work on `this-mac` is refused before it queues,
+with a typed `Unsupported` reason the model can read. It is never skipped
+silently.
+
+The table is the whole design. In step 1, only `status`, `screenshot`
+through the agent, `snapshot`, `wait_for` on elements and `mark` run on this
+Mac, uncropped; everything else is refused as unsupported.
 
 | Tool                               | VM                 | This Mac                                                                       |
 | ---------------------------------- | ------------------ | ------------------------------------------------------------------------------ |
@@ -94,19 +101,21 @@ that literally:
   Standing grants, such as "always allow Look in Safari for Claude Code",
   are an open question (see below), not part of the first version.
 
-The decision is pure and lives in the daemon, in a new `consent` module.
-Like `scheduler`, it keeps a source test that forbids I/O:
+The decision is pure and lives in the daemon's `consent` module, which keeps
+a source test that forbids I/O. A session holds its `Grants`;
+`Grants::decide(class)` is `Decision::{Allowed, Ask, Refused}`.
 
-```
-Consent::decide(&grants, &request) -> Decision
-Decision::{ Allowed, Ask(Question), Refused(Why) }
-```
+`Ask` holds the call in this Mac's turn while the question is on screen, so
+one question shows at a time, and the decision is taken again once the turn
+comes. The person's answer (allow for this session, or deny) or a timeout
+(two minutes) settles it. A denial is kept for the session: later calls are
+refused without asking again. No answer records nothing, and the next call
+asks again. A refusal fails the call as certainly not done, naming what was
+not allowed, so the model can ask the person rather than try again. Only a
+session's calls can be allowed: a request on this Mac outside a session is
+refused.
 
-`Ask` holds the call in its machine's queue, the same way `HumanControl`
-holds calls today, while a prompt is on screen. The person's answer (allow
-once, allow for this session, or deny) or a timeout settles it. A denial
-fails the call as certainly not done, with the app and the action named, so
-the model can ask the person rather than try again.
+Step 1 has the Look class alone, granted for any app.
 
 ### Where it is enforced
 
@@ -139,13 +148,15 @@ so it supports it.
 A consent prompt drawn on the real screen sits within reach of the agent's
 own input. Three layers keep the agent from approving itself:
 
-1. **Prompts come from a process the agent doesn't drive:** the desktop
-   console, as a panel that floats above other windows.
-2. **The prompt ignores synthetic events.** Every event the agent posts
-   carries its process ID (`kCGEventSourceUnixProcessID`). The prompt
-   accepts a click or key only when it comes from hardware.
-3. **The agent refuses to target Doppel's own windows.** Doppel's own apps
-   are never in scope and can't be granted.
+1. **The agent asks** (`AskConsent`), in a panel of its own that floats
+   above other windows without activating the agent. The agent is the one
+   process always running in host mode; the desktop console often isn't.
+2. **The panel ignores this process's events.** Every event the agent posts
+   carries its process ID (`kCGEventSourceUnixProcessID`), and the panel
+   drops those before they reach its buttons.
+3. **The agent never hands out refs to its own windows:** a snapshot of its
+   own process is refused, so no `act` can press the panel's buttons.
+   Doppel's own apps are never in scope and can't be granted.
 
 Consent is given only at the Mac itself. A remote console, whether over SSH
 or the web console, can watch and pause a session but can't grant anything.
@@ -186,30 +197,26 @@ took, and remote consoles show the timeline without a live screen.
 
 No new crate. Each part has an owner already:
 
-| Part                                                   | Home                                                                                                                    |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `Target::{Vm, ThisMac}`, the reserved name             | `doppel-machine::machine`, beside `MachineName`                                                                         |
-| Which request works on which kind (`Unsupported`)      | `doppel-daemon::requests::handle::Traits`, decided on arrival, tested over every operation × kind                       |
-| Action classes, grants, `Consent::decide`              | `doppel-daemon::consent`, a pure module with its source test                                                            |
-| Connecting to the agent's socket                       | `doppel-host::this_mac`: a peer check (`getpeereid`), then `AgentClient::connect`, which already takes any `UnixStream` |
-| The agent connection for either kind                   | `AgentConnection::client` matches on the target, not only `running(by)?.connect_agent`                                  |
-| Scope, `OutOfScope`, `RecognizeText`, filtered capture | `doppel.agent.v1`, under new capabilities; the agent's `Listener` and handlers                                          |
-| Consent requests and events, `MachineEntry.kind`       | `doppel.daemon.v1`                                                                                                      |
-| Prompts, indicator, event tap                          | `doppel-console` (`macos` platform only)                                                                                |
-| `doppel host enable/disable`                           | `doppel-cli`                                                                                                            |
-
-Every handler in `requests/operations.rs` goes through
-`self.machines.machine(name).running(by)?` today. With the target, each one
-matches on `Target` and states what it does for `ThisMac`, either running
-through the agent or refusing. Because the match is exhaustive, a new tool
-can't skip that decision.
+| Part                                                   | Home                                                                                                 |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `MachineKind::{Vm, ThisMac}`, the reserved name        | `doppel-machine::machine`, beside `MachineName`                                                      |
+| Where this Mac's agent lives (`ThisMacDir`)            | `doppel-machine::bundle`, beside the daemon's socket                                                 |
+| Which request works on which kind (`OnThisMac`)        | `doppel-daemon::requests::handle`, read on arrival; unsupported unless a kind says otherwise         |
+| Action classes, grants, `Grants::decide`               | `doppel-daemon::consent`, a pure module with its source test; each session's grants in the scheduler |
+| Connecting to the agent's socket                       | `doppel-host::machines::ThisMac`: a peer check (`getpeereid`), then `AgentClient::connect`           |
+| The agent connection for either kind                   | `AgentConnection::client` matches on `MachineKind`                                                   |
+| A report of either kind                                | `ReportedStatus::{Vm(Status), ThisMac}` in `MachineReport`; `Status` stays a VM's                    |
+| `AskConsent`, `ConsentAnswer`                          | `doppel.agent.v1`, under `CAPABILITY_CONSENT`; the agent's `ConsentPanel`                            |
+| Scope, `OutOfScope`, `RecognizeText`, filtered capture | `doppel.agent.v1`, under new capabilities; the agent's handlers                                      |
+| Indicator, event tap                                   | `doppel-console` (`macos` platform only)                                                             |
+| `doppel host enable/disable/status`                    | `doppel-cli` (`commands::host`, the job in `launchd`)                                                |
 
 ## Steps
 
-Each step ends in something that works and has its own "done when". Each is
-a branch of its own.
+Each step ends in something that works and has its own "done when". They
+land on one branch, `host-mode`.
 
-1. **Reach, look only.** `doppel host enable`, `Target`, the socket
+1. **Reach, look only (built).** `doppel host enable`, `MachineKind`, the socket
    connection, the tool table enforced with `Unsupported`, and the Look grant
    at the scope of the whole session (one prompt, any app). Done when:
    `doppel mcp --machine this-mac` can `status` and `snapshot` the real Mac
@@ -232,8 +239,6 @@ a branch of its own.
 
 ## Open questions
 
-- **The name.** `this-mac` reads plainly in tools and traces. `host`
-  conflicts with `via: "host"`, which means something else.
 - **Standing grants.** Session-only grants are the safe default, but
   approving the same app in every session gets tiresome. If grants persist,
   they would be keyed by the MCP client's name, which the client chooses for

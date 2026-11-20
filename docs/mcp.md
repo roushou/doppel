@@ -43,6 +43,33 @@ claude mcp add doppel -- /path/to/doppel mcp --from ready
   `doppel stop`, `doppel agent grant`, `doppel start` before preparing.
 - Each `doppel mcp` process is one session in the daemon. People see it in
   the consoles and `doppel sessions`, by the name the client gives itself.
+- `doppel host enable` lets sessions drive this Mac itself as the machine
+  `this-mac` (below).
+
+## This Mac
+
+With host mode on (`doppel host enable`), `this-mac` names the Mac the daemon
+runs on: `--machine this-mac`, or `machine: "this-mac"` on a call. Its agent
+is `Doppel Agent.app`, kept running in the login session; give it
+Accessibility and Screen Recording when macOS asks.
+
+- A session's first call that looks at it (`status`, `screenshot`,
+  `snapshot`, `wait_for` on elements) asks the person at the screen. Allowed,
+  the session may look until it ends; denied, every later look is refused
+  without asking again; unanswered after two minutes, the call fails and the
+  next one asks again. Only calls in a session can be allowed.
+- For now an agent can only look, and `mark`. Input, `act`, `exec`, the file
+  tools, text recognition (`find_text`, `wait_for` on text) and
+  `via: "host"` are refused as unsupported, with why. So are `start`,
+  `stop`, `checkpoint`, `rollback` and `fork`: this Mac has no lifecycle and
+  no checkpoints.
+- `screenshot` goes through the agent by default here: this Mac has no
+  host path.
+- A recorded session traces this Mac's calls, with no video.
+
+Consent here guards against an agent's mistakes, not a hostile agent: for
+that, use a VM. [host-mode.md](host-mode.md) has the design and what comes
+next.
 
 ## Tools
 

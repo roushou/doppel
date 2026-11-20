@@ -119,6 +119,46 @@ impl DataRoot {
     pub fn daemon_socket(&self) -> Result<SocketPath, LayoutError> {
         RuntimeDir::checked(self.0.join("doppeld.socket"))
     }
+
+    /// What drives this Mac (see [`crate::machine::MachineKind::ThisMac`]): its
+    /// agent app and the socket it listens on. Beside the daemon's socket,
+    /// for the same reasons: its LaunchAgent outlives a cleaned temporary
+    /// directory, and one store has exactly one.
+    #[must_use]
+    pub fn this_mac(&self) -> ThisMacDir {
+        ThisMacDir(self.0.join("this-mac"))
+    }
+}
+
+/// Where this Mac's agent lives: `this-mac/` in the data root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThisMacDir(PathBuf);
+
+impl ThisMacDir {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The agent app, unpacked here so its privacy grants follow one path.
+    #[must_use]
+    pub fn agent_app(&self) -> PathBuf {
+        self.0.join("Doppel Agent.app")
+    }
+
+    /// The agent's program inside [`Self::agent_app`].
+    #[must_use]
+    pub fn agent_program(&self) -> PathBuf {
+        self.agent_app().join("Contents/MacOS/doppel-agent")
+    }
+
+    /// Where the agent listens.
+    ///
+    /// # Errors
+    /// [`LayoutError::SocketPathTooLong`] for a long data root.
+    pub fn agent_socket(&self) -> Result<SocketPath, LayoutError> {
+        RuntimeDir::checked(self.0.join("agent.socket"))
+    }
 }
 
 /// Directory for sockets. Kept separate from the data root because unix socket

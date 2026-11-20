@@ -167,6 +167,39 @@ pub enum Probes {
     Unsupported,
 }
 
+/// A question for the person at this Mac's screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentQuestion {
+    /// Who asks: the session's client, in its own words.
+    pub client: String,
+    /// What it would be allowed to do, in a few words.
+    pub action: String,
+    /// How long the question stays up.
+    pub timeout: Duration,
+}
+
+/// How the person answered a [`ConsentQuestion`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    AllowForSession,
+    Deny,
+    /// The question timed out or was closed without an answer.
+    Unanswered,
+    /// An answer this build doesn't know, kept as sent.
+    Unrecognized(i32),
+}
+
+impl Consent {
+    fn of(raw: i32) -> Self {
+        match agent::Consent::try_from(raw) {
+            Ok(agent::Consent::AllowForSession) => Self::AllowForSession,
+            Ok(agent::Consent::Deny) => Self::Deny,
+            Ok(agent::Consent::Unanswered) => Self::Unanswered,
+            Ok(agent::Consent::Unspecified) | Err(_) => Self::Unrecognized(raw),
+        }
+    }
+}
+
 /// Events are hints that the guest changed; past this many unread, the
 /// oldest go. A reader looks at the guest again, so none is essential.
 const MAX_QUEUED_EVENTS: NonZeroUsize = match NonZeroUsize::new(64) {
@@ -244,6 +277,33 @@ impl<C: Clock> AgentClient<C> {
         self.expect_done(Operation::ShowProbe(probe.into()), by)
     }
 
+    /// Asks the person at this Mac's screen, and waits for their answer
+    /// until the question's own timeout (give `by` a little longer).
+    ///
+    /// # Errors
+    /// See [`AgentError`]; an agent too old to ask is `Remote`.
+    pub fn ask_consent(
+        &mut self,
+        question: &ConsentQuestion,
+        by: Deadline,
+    ) -> Result<Consent, AgentError> {
+        let request = agent::AskConsent {
+            client: question.client.clone(),
+            action: question.action.clone(),
+            timeout_ms: u32::try_from(question.timeout.as_millis()).unwrap_or(u32::MAX),
+        };
+        match self.call(Operation::AskConsent(request), by)? {
+            Outcome::ConsentAnswer(answer) => Ok(Consent::of(answer.consent)),
+            Outcome::Error(_)
+            | Outcome::Status(_)
+            | Outcome::Image(_)
+            | Outcome::Done(_)
+            | Outcome::AxSnapshot(_)
+            | Outcome::FileContents(_)
+            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected ConsentAnswer")),
+        }
+    }
+
     /// Removes the probe, if one shows.
     ///
     /// # Errors
@@ -260,7 +320,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::AxSnapshot(_)
             | Outcome::FileContents(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected Done")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected Done")),
         }
     }
 
@@ -287,7 +348,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::AxSnapshot(_)
             | Outcome::FileContents(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected Done")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected Done")),
         }
     }
 
@@ -343,7 +405,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Done(_)
             | Outcome::AxSnapshot(_)
             | Outcome::FileContents(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected Status")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected Status")),
         }
     }
 
@@ -368,7 +431,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Done(_)
             | Outcome::AxSnapshot(_)
             | Outcome::FileContents(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected Image")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected Image")),
         }
     }
 
@@ -382,7 +446,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::AxSnapshot(_)
             | Outcome::FileContents(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected Done")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected Done")),
         }
     }
 }
@@ -414,7 +479,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::Done(_)
             | Outcome::FileContents(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected AxSnapshot")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected AxSnapshot")),
         }
     }
 
@@ -456,7 +522,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::Done(_)
             | Outcome::FileContents(_)
-            | Outcome::AxSnapshot(_) => Err(AgentError::Protocol("expected ExecResult")),
+            | Outcome::AxSnapshot(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected ExecResult")),
         }
     }
 
@@ -480,7 +547,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::Done(_)
             | Outcome::AxSnapshot(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected FileContents")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected FileContents")),
         }
     }
 
@@ -494,7 +562,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::FileContents(_)
             | Outcome::AxSnapshot(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected Done")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected Done")),
         }
     }
 
@@ -508,7 +577,8 @@ impl<C: Clock> AgentClient<C> {
             | Outcome::Image(_)
             | Outcome::AxSnapshot(_)
             | Outcome::FileContents(_)
-            | Outcome::ExecResult(_) => Err(AgentError::Protocol("expected Done")),
+            | Outcome::ExecResult(_)
+            | Outcome::ConsentAnswer(_) => Err(AgentError::Protocol("expected Done")),
         }
     }
 }

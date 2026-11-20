@@ -60,6 +60,8 @@ pub(crate) enum Refusal {
     Failed(daemon::MachineFailure),
     /// The request doesn't fit the state things are in.
     State(String),
+    /// It can't run on the machine it names, and why.
+    Unsupported(&'static str),
 }
 
 impl Refusal {
@@ -125,6 +127,11 @@ impl Refusal {
                     reason,
                 })),
             }),
+            Self::Unsupported(why) => Outcome::Error(common::Error {
+                kind: Some(common::error::Kind::Unsupported(common::Unsupported {
+                    what: why.into(),
+                })),
+            }),
         }
     }
 }
@@ -186,6 +193,11 @@ where
     ) -> (Outcome, Option<HandedBack>) {
         let session = *link.session();
         let Some(session) = session else {
+            // This Mac's grants are a session's: a call outside one can't
+            // be allowed.
+            if arrival.needs.is_some() {
+                return (Refusal::from(CallError::NoSession).outcome(), None);
+            }
             return (self.respond(request.operation, call, link), None);
         };
         // Not a call: it takes no turn, and is neither traced nor shown.
@@ -199,6 +211,7 @@ where
             machine,
             looked_for,
             guest,
+            needs,
             ..
         } = arrival;
         call.join(session, machine.clone(), request.caption.clone());
@@ -239,6 +252,12 @@ where
                 return (Refusal::from(CallError::Cancelled).outcome(), None);
             }
         };
+        // On this Mac, the person allows it first: asked once a session.
+        if let Some(class) = needs
+            && let Err(error) = self.consent(session, class, call)
+        {
+            return (Refusal::from(error).outcome(), note);
+        }
         call.is_session_call(Arc::clone(&session_call));
         self.publish(&CallEvent::Running {
             call: &session_call,

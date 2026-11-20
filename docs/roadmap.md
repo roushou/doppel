@@ -104,11 +104,16 @@ designed yet.
 
 Drive the user's real Mac with the same tools, with consent scoped by app and
 by action, and every call visible and interruptible as it is for a VM. The
-agent can listen on a unix socket on this Mac (`doppel-agent --socket
-PATH`): owner-only, serving only this user's connections. doppeld doesn't
-reach it yet, and nothing else exists. A proposed design, with its steps
-and open questions, is in [host-mode.md](host-mode.md); its steps start once
-it is agreed.
+design, its steps and open questions are in [host-mode.md](host-mode.md),
+on the `host-mode` branch.
+
+- Step 1 (reach, look only) is built: `doppel host enable`, the machine
+  `this-mac`, every other request refused as unsupported, and one Look
+  question per session, answered in the agent's own panel. Checked live:
+  an MCP session's `status`, `snapshot`, `screenshot` and `wait_for` after
+  one approval, and `stop`, `rollback`, `click`, `exec` and `via: "host"`
+  refused with why. The Deny answer is tested only without a person.
+- Next: step 2, consent by app and action.
 
 ### 6. Fleets
 

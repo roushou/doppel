@@ -25,8 +25,8 @@ use doppel_machine::lineage::{
 };
 use doppel_machine::login::{LoginOutcome, LoginPolicy};
 use doppel_machine::machine::{
-    Hardware, HardwareModel, MacAddress, MachineIdentifier, MachineName, MachineSpec, Platform,
-    SpecError,
+    Hardware, HardwareModel, MacAddress, MachineIdentifier, MachineKind, MachineName, MachineSpec,
+    Platform, SpecError,
 };
 use doppel_machine::screen_probe::{HostScreen, WhyUnconfirmed};
 use doppel_machine::startup::{
@@ -55,12 +55,14 @@ mod agent_connection;
 mod machine;
 mod poll;
 mod running;
+mod this_mac;
 
 pub(crate) use agent_connection::AgentReach;
 pub use agent_connection::{AgentConnection, AgentConnectionError, Paused};
 pub use machine::Machine;
 pub(crate) use poll::{Poll, TimedOut};
 pub use running::RunningMachine;
+pub use this_mac::ThisMac;
 
 /// The budget of one ordinary request: see [`Machines::deadline`].
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -191,6 +193,20 @@ pub enum MachineError {
         #[source]
         source: VmmError,
     },
+    #[error(
+        "this Mac's agent isn't listening at {}: {source}. Turn host mode on with `doppel host enable`",
+        socket.display()
+    )]
+    ThisMacUnreachable {
+        socket: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "the agent at {} runs as uid {uid}, not as you: refusing it. Remove that socket and run `doppel host enable`",
+        socket.display()
+    )]
+    ThisMacStranger { socket: PathBuf, uid: u32 },
     #[error("doppel-agent in '{machine}' didn't complete its handshake: {source}")]
     AgentHandshake {
         machine: MachineName,
@@ -264,6 +280,8 @@ impl Failure for MachineError {
             | Self::StartupFailed { .. }
             | Self::StartupError(_)
             | Self::AgentUnreachable { .. }
+            | Self::ThisMacUnreachable { .. }
+            | Self::ThisMacStranger { .. }
             | Self::AgentHandshake { .. }
             | Self::GuestCommand(_)
             | Self::GuestProgram(_)
@@ -635,9 +653,11 @@ impl<C: Clock, F: Filesystem> Machines<C, F> {
     /// [`doppel_machine::bundle::Leftovers`]).
     ///
     /// # Errors
-    /// [`StoreError::Busy`] while another process holds it, or a failure
-    /// settling its files.
+    /// [`SpecError::ReservedName`] for this Mac's name, which is never a
+    /// VM's; [`StoreError::Busy`] while another process holds it, or a
+    /// failure settling its files.
     pub fn claim(&self, name: &MachineName, by: Deadline) -> Result<Claim<'_, C, F>, MachineError> {
+        let name = &MachineKind::new_vm(name)?;
         let bundle = self.store.bundle(name);
         let lock = self.store.lock(&bundle)?;
         // A VMM outlives a killed doppel: let what it was doing (a save into
@@ -1250,6 +1270,12 @@ impl<C: Clock, F: Filesystem> Machines<C, F> {
 
     /// A fresh connection to the agent in a running machine, for the
     /// shell's own housekeeping (see [`RunningMachine::agent`]).
+    /// The Mac the daemon runs on, reached through its own agent.
+    #[must_use]
+    pub fn this_mac(&self) -> ThisMac<'_, C> {
+        ThisMac::new(self.store.root().this_mac(), &self.clock)
+    }
+
     pub(crate) fn agent(
         &self,
         name: &MachineName,

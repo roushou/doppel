@@ -1,10 +1,11 @@
-//! doppeld as a launchd agent: launchd binds the daemon's socket at login
-//! and starts `doppel daemon run --launchd` on the first connection to it,
-//! so nothing runs until a client needs it.
+//! Doppel's launchd agents. doppeld: launchd binds the daemon's socket at
+//! login and starts `doppel daemon run --launchd` on the first connection
+//! to it, so nothing runs until a client needs it. This Mac's agent
+//! (`doppel host enable`): launchd keeps it running in the login session.
 //!
-//! [`LaunchAgent`] is the job's description and renders its plist (pure);
-//! [`Launchctl`] runs `launchctl`, and [`activated_socket`] takes the socket
-//! launchd bound.
+//! [`LaunchAgent`] and [`ThisMacAgentJob`] are the jobs' descriptions and
+//! render their plists (pure); [`Launchctl`] runs `launchctl`, and
+//! [`activated_socket`] takes the socket launchd bound.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -91,10 +92,66 @@ impl LaunchAgent {
     }
 }
 
-/// `launchctl`, on the user's GUI domain.
+/// This Mac's agent as a launchd job: `Doppel Agent.app`'s program on a
+/// unix socket, started at login and again whenever it exits, in the GUI
+/// session it needs to see and drive the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ThisMacAgentJob {
+    pub(crate) program: PathBuf,
+    pub(crate) socket: PathBuf,
+    pub(crate) log: PathBuf,
+}
+
+impl ThisMacAgentJob {
+    pub(crate) const LABEL: &'static str = "dev.doppel.this-mac-agent";
+
+    pub(crate) fn plist_path(home: &Path) -> PathBuf {
+        home.join("Library/LaunchAgents")
+            .join(format!("{}.plist", Self::LABEL))
+    }
+
+    pub(crate) fn plist(&self) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{program}</string>
+		<string>--socket</string>
+		<string>{socket}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>StandardErrorPath</key>
+	<string>{log}</string>
+	<key>StandardOutPath</key>
+	<string>{log}</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>
+"#,
+            label = Self::LABEL,
+            program = LaunchAgent::escaped(self.program.as_os_str()),
+            socket = LaunchAgent::escaped(self.socket.as_os_str()),
+            log = LaunchAgent::escaped(self.log.as_os_str()),
+        )
+    }
+}
+
+/// `launchctl`, on the user's GUI domain, for one job.
 #[derive(Debug)]
 pub(crate) struct Launchctl {
     domain: String,
+    label: &'static str,
 }
 
 /// What launchd says of the job.
@@ -109,14 +166,16 @@ pub(crate) enum JobState {
 }
 
 impl Launchctl {
-    pub(crate) fn for_user(uid: u32) -> Self {
+    /// The job `label` of `uid`'s GUI domain.
+    pub(crate) fn for_user(uid: u32, label: &'static str) -> Self {
         Self {
             domain: format!("gui/{uid}"),
+            label,
         }
     }
 
     fn service(&self) -> String {
-        format!("{}/{}", self.domain, LaunchAgent::LABEL)
+        format!("{}/{}", self.domain, self.label)
     }
 
     /// Loads the job from its plist.
@@ -151,8 +210,8 @@ impl Launchctl {
         }
     }
 
-    /// Stops the running daemon; launchd starts it again on the next
-    /// connection.
+    /// Stops the running job: the daemon starts again on the next
+    /// connection, and a job kept alive at once.
     pub(crate) fn stop(&self) -> Result<()> {
         Self::run(
             Command::new("launchctl")
@@ -224,7 +283,7 @@ impl Service {
         Self {
             agent,
             plist: LaunchAgent::plist_path(user_home),
-            launchctl: Launchctl::for_user(uid),
+            launchctl: Launchctl::for_user(uid, LaunchAgent::LABEL),
         }
     }
 
@@ -427,6 +486,25 @@ mod tests {
         assert!(plist.contains("<string>--launchd</string>"));
         assert!(plist.contains("<key>SockPathMode</key>\n\t\t\t<integer>384</integer>"));
         assert!(!plist.contains("KeepAlive") && !plist.contains("RunAtLoad"));
+    }
+
+    #[test]
+    fn this_mac_s_agent_runs_at_login_in_the_gui_session_and_is_kept_alive() {
+        let job = ThisMacAgentJob {
+            program: "/Users/a & b/Doppel/this-mac/Doppel Agent.app/Contents/MacOS/doppel-agent"
+                .into(),
+            socket: "/Users/a & b/Doppel/this-mac/agent.socket".into(),
+            log: "/Users/a & b/Doppel/this-mac/agent.log".into(),
+        };
+        let plist = job.plist();
+        assert!(plist.contains("<string>dev.doppel.this-mac-agent</string>"));
+        assert!(plist.contains(
+            "<string>--socket</string>\n\t\t<string>/Users/a &amp; b/Doppel/this-mac/agent.socket</string>"
+        ));
+        assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>"));
+        assert!(plist.contains("<string>Aqua</string>"));
+        assert!(!plist.contains("Sockets"));
     }
 
     #[test]

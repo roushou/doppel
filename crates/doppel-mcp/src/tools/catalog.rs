@@ -22,7 +22,7 @@ use doppel_desktop::mark::{
 use doppel_desktop::screen_text::TextQuery;
 use doppel_desktop::wait::{self, Condition, TextCondition, WaitSpec};
 use doppel_machine::bundle::CheckpointLabel;
-use doppel_machine::machine::MachineName;
+use doppel_machine::machine::{MachineKind, MachineName};
 use rmcp::model::{JsonObject, Tool as Definition};
 use rmcp::schemars::generate::SchemaSettings;
 use rmcp::schemars::transform::RecursiveTransform;
@@ -407,7 +407,7 @@ struct ScreenshotArgs {
     #[schemars(description = MACHINE)]
     machine: Option<String>,
     #[schemars(
-        description = "host (default): the VM's own display, as you'd see it in its window; works locked, before login and without the agent. agent: captured inside the guest by doppel-agent (needs Screen Recording there)."
+        description = "host (default on a VM): the VM's own display, as you'd see it in its window; works locked, before login and without the agent. agent (default on this-mac, its only path): captured by doppel-agent (needs Screen Recording there)."
     )]
     via: Option<ScreenshotVia>,
     #[schemars(
@@ -432,17 +432,17 @@ impl Tool for Screenshot {
             }
             Some(n) => ScreenshotSize::MaxPixels(n),
         };
+        let machine = at.machine(args.machine)?;
+        let via = match (args.via, MachineKind::of(&machine)) {
+            // A VM's host by default: no guest permission, works locked.
+            (None, MachineKind::Vm(_)) | (Some(ScreenshotVia::Host), _) => Via::Host,
+            // This Mac has no host path: its agent is the way to see it.
+            (None, MachineKind::ThisMac) | (Some(ScreenshotVia::Agent), _) => Via::Agent,
+        };
         Ok(ToolCall {
             why: None,
-            machine: at.machine(args.machine)?,
-            action: ToolAction::Screenshot {
-                // The host by default: no guest permission, works locked.
-                via: match args.via {
-                    None | Some(ScreenshotVia::Host) => Via::Host,
-                    Some(ScreenshotVia::Agent) => Via::Agent,
-                },
-                size,
-            },
+            machine,
+            action: ToolAction::Screenshot { via, size },
         })
     }
 }

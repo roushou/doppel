@@ -106,6 +106,9 @@ enum Command {
     /// Golden images: machines to fork from.
     #[command(subcommand)]
     Golden(golden::GoldenCommand),
+    /// Host mode: agents drive this Mac itself, as `this-mac`.
+    #[command(subcommand)]
+    Host(commands::host::HostCommand),
     Doctor(commands::doctor::DoctorCmd),
     /// Diagnostics.
     #[command(subcommand)]
@@ -154,6 +157,7 @@ impl Command {
             | Self::Daemon(_)
             | Self::Agent(_)
             | Self::Golden(_)
+            | Self::Host(_)
             | Self::Doctor(_)
             | Self::Debug(_) => Reach::ThisMac,
         }
@@ -191,6 +195,7 @@ impl Command {
             Self::Mcp(cmd) => cmd.run(&ctx),
             Self::Agent(cmd) => cmd.run(&ctx),
             Self::Golden(cmd) => cmd.run(&ctx),
+            Self::Host(cmd) => cmd.run(&ctx),
             Self::Doctor(cmd) => cmd.run(&ctx),
             Self::Debug(cmd) => cmd.run(&ctx),
         }

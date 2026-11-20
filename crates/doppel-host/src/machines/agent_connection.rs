@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use doppel_desktop::deadline::Deadline;
-use doppel_machine::machine::MachineName;
+use doppel_machine::machine::{MachineKind, MachineName};
 use doppel_protocol::transport::{Cancel, Slept, Waited, Wakeup};
 
 use crate::agent::{AgentClient, AgentError, Pushes};
@@ -98,7 +98,10 @@ impl<C: Clock + Clone> AgentConnection<C> {
     ) -> Result<&mut AgentClient<C>, MachineError> {
         let client = match self.client.take() {
             Some(open) if open.is_open() => open,
-            Some(_) | None => machines.machine(machine).running(by)?.connect_agent(by)?,
+            Some(_) | None => match MachineKind::of(machine) {
+                MachineKind::Vm(vm) => machines.machine(&vm).running(by)?.connect_agent(by)?,
+                MachineKind::ThisMac => machines.this_mac().connect_agent(by)?,
+            },
         };
         Ok(self.client.insert(client))
     }

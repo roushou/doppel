@@ -262,6 +262,8 @@ message MachineStatus {
     NextStart stopped = 1;
     // Running: its VMM's state.
     doppel.vmm.v1.VmState live = 2;
+    // The Mac the daemon runs on ("this-mac"): no VMM, on while the daemon is.
+    Done this_mac = 3;
   }
 }
 

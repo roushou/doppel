@@ -44,6 +44,9 @@ One home each; extend it rather than adding a parallel one.
 - A checkpoint's files: `CheckpointPresence`; how one ended: `CheckpointResult`.
 - Ids: `activity::SessionId`, `recording::{RecordingId, VideoFile}` (machine).
 - A request as it arrives, its machine named: daemon `requests::arrival`.
+- What a machine name leads to, a VM or this Mac: `MachineKind`; what a
+  request does on this Mac: `OnThisMac`; what a person allowed a session
+  there: daemon `consent`.
 - A start, then the desktop: `doppel_client::BringUp`.
 - A person's look or read and its answer: `timeline::Asked`, by `Ticket`.
 - Whether a failed request may have happened: `Failure`, on each error.

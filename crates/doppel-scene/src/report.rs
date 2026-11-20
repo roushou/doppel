@@ -100,13 +100,13 @@ pub fn calls_per_minute(starts: impl IntoIterator<Item = f64>, now: f64) -> usiz
 mod tests {
     use doppel_desktop::agent::{AgentStatus, ProcessId, RunningApp};
     use doppel_desktop::geometry::Size;
-    use doppel_machine::vm::{NextStart, RunState, Status};
+    use doppel_machine::vm::{NextStart, ReportedStatus, RunState, Status};
 
     use super::*;
 
     fn connected(session: GuestSession, front: Option<&str>, size: (f64, f64)) -> MachineReport {
         MachineReport {
-            status: Status::Live(RunState::Running),
+            status: ReportedStatus::Vm(Status::Live(RunState::Running)),
             agent: AgentReport::Connected(AgentStatus {
                 granted: Vec::new(),
                 session,
@@ -177,7 +177,7 @@ mod tests {
     fn an_agent_that_cant_be_asked_says_why() {
         let parse = |agent| {
             Report::parse(&MachineReport {
-                status: Status::Stopped(NextStart::ColdBoot),
+                status: ReportedStatus::Vm(Status::Stopped(NextStart::ColdBoot)),
                 agent,
                 checkpoints: Vec::new(),
                 incomplete: Vec::new(),

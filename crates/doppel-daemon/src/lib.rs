@@ -7,6 +7,7 @@
 
 mod activity;
 mod call_events;
+mod consent;
 mod recording;
 mod requests;
 mod scheduler;

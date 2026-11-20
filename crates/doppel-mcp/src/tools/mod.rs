@@ -823,6 +823,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_screenshot_takes_the_host_on_a_vm_and_the_agent_on_this_mac_by_default() {
+        let shot = |machine: &MachineName, raw| {
+            ToolCall::parse(
+                ToolName::Screenshot,
+                args(raw),
+                Some(machine),
+                &Refs::default(),
+            )
+            .unwrap()
+            .action
+        };
+        let via = |via| ToolAction::Screenshot {
+            via,
+            size: ScreenshotSize::MatchPoints,
+        };
+        let this_mac = MachineName::this_mac();
+        assert_eq!(shot(&dev(), json!({})), via(Via::Host));
+        assert_eq!(shot(&this_mac, json!({})), via(Via::Agent));
+        // Asked for, the host stays the host: the daemon refuses it, with why.
+        assert_eq!(shot(&this_mac, json!({ "via": "host" })), via(Via::Host));
+    }
+
+    #[test]
     fn click_parses_into_domain_input() {
         let call = ToolCall::parse(
             ToolName::Click,

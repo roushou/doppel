@@ -29,7 +29,7 @@ use doppel_host::capabilities::Clock;
 use doppel_host::files::Filesystem;
 use doppel_host::machines::{FINISH_RECORDING_TIMEOUT, MachineError, Machines};
 use doppel_host::vmm::RecordingStart;
-use doppel_machine::machine::MachineName;
+use doppel_machine::machine::{MachineKind, MachineName};
 use doppel_protocol::pb::agent::v1 as agent;
 use doppel_protocol::pb::daemon::v1 as daemon;
 use doppel_protocol::pb::daemon::v1::Gesture;
@@ -373,12 +373,23 @@ impl Recordings {
 
     /// Makes sure a running machine is being recorded: by the segment this
     /// session started, or a new one if its VMM has restarted since. `None`
-    /// when it isn't running or can't be recorded.
+    /// when it isn't running or can't be recorded. This Mac has no VMM to
+    /// record its display: its calls are traced, with no video.
     pub(crate) fn ensure<C: Clock, F: Filesystem>(
         &self,
         machines: &Machines<C, F>,
         name: &MachineName,
     ) -> Option<Segment> {
+        let name = match MachineKind::of(name) {
+            MachineKind::Vm(name) => name,
+            MachineKind::ThisMac => {
+                return self.off(
+                    name,
+                    Some("this Mac's calls are traced, with no video".into()),
+                );
+            }
+        };
+        let name = &name;
         let current = match self.tracks().get(name) {
             Some(Track::Recording(segment)) => Some(segment.clone()),
             Some(Track::Off(_)) | None => None,

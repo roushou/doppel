@@ -27,7 +27,7 @@ use doppel_host::vmm::launcher::VmmBinary;
 use doppel_machine::bundle::{DataRoot, RuntimeDir};
 use doppel_machine::lineage::{Lineage, Origin, RecordedLineage, Role};
 use doppel_machine::machine::{Entropy, MachineName, NetworkSpec};
-use doppel_machine::vm::{NextStart, Status};
+use doppel_machine::vm::{NextStart, ReportedStatus, Status};
 
 struct Scratch(PathBuf);
 
@@ -312,7 +312,10 @@ fn a_session_is_listed_with_its_machines_until_its_connection_closes() {
     );
     let dev: MachineName = "dev".parse().unwrap();
     let report = agent.report(&dev, soon()).unwrap();
-    assert_eq!(report.status, Status::Stopped(NextStart::ColdBoot));
+    assert_eq!(
+        report.status,
+        ReportedStatus::Vm(Status::Stopped(NextStart::ColdBoot))
+    );
     assert_eq!(report.agent, doppel_desktop::agent::AgentReport::NotRunning);
     assert!(report.checkpoints.is_empty());
     // Not running: nothing to record, and the failure is still answered.

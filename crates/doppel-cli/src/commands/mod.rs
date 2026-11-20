@@ -9,6 +9,7 @@ pub(crate) mod debug;
 pub(crate) mod doctor;
 pub(crate) mod golden;
 pub(crate) mod guest;
+pub(crate) mod host;
 pub(crate) mod lifecycle;
 pub(crate) mod machines;
 pub(crate) mod mcp;

@@ -15,10 +15,32 @@ use doppel_protocol::rpc::Rpc;
 use doppel_protocol::with_operation;
 
 use crate::call_events::Guest;
+use crate::consent::Class;
 use crate::requests::Refusal;
 use crate::requests::display::Opens;
 use crate::scheduler::Call;
 use crate::{Daemon, Link};
+
+/// Why this Mac refuses what only a VM's VMM can do.
+const NO_VMM: &str = "this Mac has no VMM: `via: \"host\"`, host input and display streams are a VM's. Use the agent";
+/// Why this Mac refuses a lifecycle request.
+const LIFECYCLE: &str = "Doppel never starts, stops, pauses or deletes this Mac";
+/// Why this Mac refuses checkpoints.
+const NO_CHECKPOINTS: &str =
+    "this Mac has no checkpoints: it can't checkpoint, roll back, restore or fork";
+/// Why this Mac refuses what changes it, for now.
+const LOOK_ONLY: &str = "on this Mac, agents can only look for now: input, actions, programs and files aren't available";
+
+/// What a request does when the machine it names is this Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnThisMac {
+    /// It runs once the session has the person's grant for this class.
+    Needs(Class),
+    /// It changes nothing on this Mac and shows nothing of it.
+    Free,
+    /// It can't run there, and why, as the client is told.
+    Unsupported(&'static str),
+}
 
 /// Who may ask for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +84,13 @@ pub(crate) trait Handle: Rpc {
         None
     }
 
+    /// What it does on this Mac, when it names it. Refused unless a kind
+    /// says otherwise, so a new kind of request never reaches this Mac by
+    /// default.
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported("this request isn't available on this Mac yet")
+    }
+
     /// Runs it: its answer, or why it didn't succeed.
     /// Runs it, given what it names: its answer, or why it didn't succeed.
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -101,6 +130,7 @@ pub(crate) struct Traits<'r> {
     pub(crate) machine: Result<Option<MachineName>, Refusal>,
     pub(crate) looked_for: Option<&'r str>,
     pub(crate) opens: Option<Opens<'r>>,
+    pub(crate) on_this_mac: OnThisMac,
 }
 
 impl<'r> Traits<'r> {
@@ -116,6 +146,7 @@ impl<'r> Traits<'r> {
             machine: request.named().map(|named| named.machine().cloned()),
             looked_for: request.looked_for(),
             opens: request.opens(),
+            on_this_mac: request.on_this_mac(),
         }
     }
 }
@@ -179,6 +210,10 @@ impl Handle for daemon::StartMachine {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LIFECYCLE)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -199,6 +234,10 @@ impl Handle for daemon::AwaitDesktop {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LIFECYCLE)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -223,6 +262,10 @@ impl Handle for daemon::StopMachine {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LIFECYCLE)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -243,6 +286,10 @@ impl Handle for daemon::PauseMachine {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LIFECYCLE)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -267,6 +314,10 @@ impl Handle for daemon::ResumeMachine {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LIFECYCLE)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -287,6 +338,10 @@ impl Handle for daemon::TakeCheckpoint {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_CHECKPOINTS)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -312,6 +367,10 @@ impl Handle for daemon::ForkMachine {
         Refusal::name("source", &self.source)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_CHECKPOINTS)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         source: MachineName,
@@ -332,6 +391,10 @@ impl Handle for daemon::RestoreMachine {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_CHECKPOINTS)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -432,6 +495,10 @@ impl Handle for daemon::GetMachineReport {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Needs(Class::Look)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -452,6 +519,16 @@ impl Handle for daemon::TakeScreenshot {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        match daemon::Via::try_from(self.via) {
+            Ok(daemon::Via::Host) => OnThisMac::Unsupported(NO_VMM),
+            // A bad `via` is refused as it runs, once it's allowed to.
+            Ok(daemon::Via::Agent | daemon::Via::Unspecified) | Err(_) => {
+                OnThisMac::Needs(Class::Look)
+            }
+        }
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -502,6 +579,10 @@ impl Handle for daemon::SendInput {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LOOK_ONLY)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -522,6 +603,10 @@ impl Handle for daemon::TakeSnapshot {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Needs(Class::Look)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -546,6 +631,10 @@ impl Handle for daemon::ActOnElement {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LOOK_ONLY)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -566,6 +655,10 @@ impl Handle for daemon::WaitForElement {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Needs(Class::Look)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -620,6 +713,10 @@ impl Handle for daemon::RunProgram {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LOOK_ONLY)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -640,6 +737,10 @@ impl Handle for daemon::ReadGuestFile {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LOOK_ONLY)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -664,6 +765,10 @@ impl Handle for daemon::WriteGuestFile {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LOOK_ONLY)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -686,6 +791,10 @@ impl Handle for daemon::RollBack {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_CHECKPOINTS)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -706,6 +815,10 @@ impl Handle for daemon::OpenDisplay {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_VMM)
     }
 
     fn opens(&self) -> Option<Opens<'_>> {
@@ -736,6 +849,10 @@ impl Handle for daemon::SendHostInput {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_VMM)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -856,6 +973,10 @@ impl Handle for daemon::OpenEncodedDisplay {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_VMM)
     }
 
     fn opens(&self) -> Option<Opens<'_>> {
@@ -1089,6 +1210,10 @@ impl Handle for daemon::DeleteMachine {
         Refusal::name("name", &self.name)
     }
 
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(LIFECYCLE)
+    }
+
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
         self,
         name: MachineName,
@@ -1110,6 +1235,10 @@ impl Handle for daemon::DeleteCheckpoint {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Unsupported(NO_CHECKPOINTS)
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(
@@ -1256,6 +1385,10 @@ impl Handle for daemon::MarkScreen {
 
     fn named(&self) -> Result<MachineName, Refusal> {
         Refusal::name("name", &self.name)
+    }
+
+    fn on_this_mac(&self) -> OnThisMac {
+        OnThisMac::Free
     }
 
     fn run<C: WallClock + Clone + Send + Sync, F: Filesystem + Sync>(

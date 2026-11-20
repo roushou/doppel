@@ -15,7 +15,9 @@ use doppel_machine::login::{Desktop, LoginOutcome};
 use doppel_machine::machine::SpecError;
 use doppel_machine::screen_probe::{HostScreen, Probe, Rgb, WhyUnconfirmed};
 use doppel_machine::stop::{StopMode, StopOutcome};
-use doppel_machine::vm::{MachineReport, NextStart, Resumed, RunState, Status, Window};
+use doppel_machine::vm::{
+    MachineReport, NextStart, ReportedStatus, Resumed, RunState, Status, Window,
+};
 
 use crate::pb::agent::v1 as agent;
 use crate::pb::common::v1 as common;
@@ -77,7 +79,12 @@ impl From<&MachineReport> for daemon::MachineReport {
     fn from(report: &MachineReport) -> Self {
         use daemon::machine_report::Agent;
         Self {
-            status: Some(report.status.into()),
+            status: Some(match report.status {
+                ReportedStatus::Vm(status) => status.into(),
+                ReportedStatus::ThisMac => daemon::MachineStatus {
+                    kind: Some(daemon::machine_status::Kind::ThisMac(daemon::Done {})),
+                },
+            }),
             agent: Some(match &report.agent {
                 AgentReport::Connected(status) => Agent::Connected(status.into()),
                 AgentReport::Unreachable(why) => Agent::Unreachable(why.clone()),
@@ -358,7 +365,7 @@ impl From<Status> for daemon::MachineStatus {
     }
 }
 
-impl TryFrom<daemon::MachineStatus> for Status {
+impl TryFrom<daemon::MachineStatus> for ReportedStatus {
     type Error = ParseError;
 
     fn try_from(status: daemon::MachineStatus) -> Result<Self, ParseError> {
@@ -366,11 +373,27 @@ impl TryFrom<daemon::MachineStatus> for Status {
             None => Err(ParseError::Missing("machine_status.kind")),
             // A daemon's status carries the run state only.
             Some(daemon::machine_status::Kind::Live(state)) => {
-                Ok(Self::Live(run_state(state.run_state)))
+                Ok(Self::Vm(Status::Live(run_state(state.run_state))))
             }
-            Some(daemon::machine_status::Kind::Stopped(raw)) => Ok(Self::Stopped(
+            Some(daemon::machine_status::Kind::Stopped(raw)) => Ok(Self::Vm(Status::Stopped(
                 ParseError::next_start("machine_status.stopped", raw)?,
-            )),
+            ))),
+            Some(daemon::machine_status::Kind::ThisMac(daemon::Done {})) => Ok(Self::ThisMac),
+        }
+    }
+}
+
+impl TryFrom<daemon::MachineStatus> for Status {
+    type Error = ParseError;
+
+    /// A VM's status: this Mac's is refused.
+    fn try_from(status: daemon::MachineStatus) -> Result<Self, ParseError> {
+        match ReportedStatus::try_from(status)? {
+            ReportedStatus::Vm(status) => Ok(status),
+            ReportedStatus::ThisMac => Err(ParseError::Invalid {
+                field: "machine_status.kind",
+                reason: "this Mac's status where a VM's was expected".into(),
+            }),
         }
     }
 }
@@ -822,7 +845,7 @@ mod tests {
     #[test]
     fn a_machine_report_round_trips_and_its_incomplete_checkpoints_are_among_its_checkpoints() {
         let report = MachineReport {
-            status: Status::Stopped(NextStart::ColdBoot),
+            status: ReportedStatus::Vm(Status::Stopped(NextStart::ColdBoot)),
             agent: AgentReport::NotRunning,
             checkpoints: vec!["ready".parse().unwrap(), "broken".parse().unwrap()],
             incomplete: vec!["broken".parse().unwrap()],
@@ -959,6 +982,20 @@ mod tests {
                 Ok(status)
             );
         }
+    }
+
+    #[test]
+    fn this_mac_s_report_round_trips_but_its_status_is_no_vm_s() {
+        let report = MachineReport {
+            status: ReportedStatus::ThisMac,
+            agent: AgentReport::Unreachable("not enabled".into()),
+            checkpoints: Vec::new(),
+            incomplete: Vec::new(),
+        };
+        let wire = daemon::MachineReport::from(&report);
+        assert_eq!(MachineReport::try_from(wire.clone()), Ok(report));
+        let status = wire.status.unwrap();
+        assert!(Status::try_from(status).is_err());
     }
 
     #[test]

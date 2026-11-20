@@ -26,7 +26,7 @@ impl VsockPort {
 /// A machine's state, its agent's, and its checkpoints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MachineReport {
-    pub status: Status,
+    pub status: ReportedStatus,
     pub agent: AgentReport,
     pub checkpoints: Vec<CheckpointLabel>,
     /// Among `checkpoints`, those missing their memory or disk.
@@ -130,7 +130,25 @@ pub enum Resumed {
     AlreadyRunning,
 }
 
-/// A machine's status: its VMM's run state, or how it would start.
+/// What a report says the machine is: a VM in a status, or the Mac the
+/// daemon runs on, which is on whenever the daemon is and has no VMM or
+/// checkpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportedStatus {
+    Vm(Status),
+    ThisMac,
+}
+
+impl std::fmt::Display for ReportedStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Vm(status) => status.fmt(f),
+            Self::ThisMac => f.write_str("this Mac"),
+        }
+    }
+}
+
+/// A VM's status: its VMM's run state, or how it would start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Stopped(NextStart),

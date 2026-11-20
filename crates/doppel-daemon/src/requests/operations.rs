@@ -17,14 +17,14 @@ use doppel_desktop::screen_text::ScreenText;
 use doppel_desktop::wait::{
     Condition, Next, Poll, TextCondition, WaitOutcome, WaitSpec, Waiting, Watch,
 };
-use doppel_host::agent::{AgentClient, AgentError};
+use doppel_host::agent::{AgentClient, AgentError, Consent, ConsentQuestion};
 use doppel_host::capabilities::Clock;
 use doppel_host::files::Filesystem;
 use doppel_host::login::AwaitDesktopError;
 use doppel_host::machines::{
-    AgentConnection, AgentConnectionError, CHECKPOINT_TIMEOUT, CLAIM_TIMEOUT, CheckpointReport,
-    Claim, Listing, MachineError, Machines, Paused, Resumed, START_TIMEOUT, STOP_TIMEOUT,
-    StopOutcome, StopReport,
+    AgentConnection, AgentConnectionError, CALL_TIMEOUT, CHECKPOINT_TIMEOUT, CLAIM_TIMEOUT,
+    CheckpointReport, Claim, Listing, MachineError, Machines, Paused, Resumed, START_TIMEOUT,
+    STOP_TIMEOUT, StopOutcome, StopReport,
 };
 use doppel_host::store::{Listed, StoreError};
 use doppel_host::vmm::launcher::Window;
@@ -33,19 +33,23 @@ use doppel_machine::bundle::{CheckpointLabel, CheckpointPresence};
 use doppel_machine::checkpoint::AfterCheckpoint;
 use doppel_machine::lineage::{RecordedLineage, Role};
 use doppel_machine::login::{Desktop, LoginPolicy};
-use doppel_machine::machine::MachineName;
-use doppel_machine::vm::MachineReport;
+use doppel_machine::machine::{MachineKind, MachineName};
+use doppel_machine::vm::{MachineReport, ReportedStatus};
 use doppel_machine::vm::{NextStart, RunState, Status};
 use doppel_protocol::convert::RemoteError;
 use doppel_protocol::transport::Cancel;
 
 use crate::Daemon;
 use crate::call_events::CallEvent;
+use crate::consent::{Answer, Class, Decision};
 use crate::requests::forks::{ForkPlan, MacError, PlanError};
 use crate::scheduler::Cancelled;
-use crate::scheduler::{Begun, Call, Turn};
+use crate::scheduler::{Begun, Call, SessionId, Turn};
 
 pub use doppel_protocol::report::Acted;
+
+/// How long a question about consent stays on this Mac's screen.
+const CONSENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Why an operation failed. Each says whether it may still have taken
 /// effect.
@@ -79,6 +83,22 @@ pub enum CallError {
     /// during a wait.
     #[error("cancelled")]
     Cancelled,
+    /// The person at this Mac didn't allow it, now or earlier in the
+    /// session.
+    #[error(
+        "the person at this Mac didn't allow this session to {}; ask them, rather than retrying. A new session asks again",
+        .0.described()
+    )]
+    NotAllowed(Class),
+    /// Nobody answered the question in time.
+    #[error(
+        "nobody at this Mac answered whether this session may {}; the next call asks again",
+        .0.described()
+    )]
+    Unanswered(Class),
+    /// Only a session's calls can be allowed on this Mac.
+    #[error("only an MCP session (`doppel mcp`) can drive this Mac")]
+    NoSession,
 }
 
 impl Failure for CallError {
@@ -87,7 +107,11 @@ impl Failure for CallError {
             Self::Machine(error) => error.certainty(),
             Self::Agent(error) => error.certainty(),
             Self::Desktop(error) => error.certainty(),
-            Self::NoSuchCheckpoint { .. } | Self::Cancelled => Certainty::NotDone,
+            Self::NoSuchCheckpoint { .. }
+            | Self::Cancelled
+            | Self::NotAllowed(_)
+            | Self::Unanswered(_)
+            | Self::NoSession => Certainty::NotDone,
             // The power-off was asked for; the guest may finish it later.
             Self::StillRunning(_) | Self::RollbackInterrupted { .. } => Certainty::MaybeDone,
         }
@@ -143,11 +167,92 @@ where
         Ok(turn)
     }
 
+    /// Whether `session` may act in `class` on this Mac: what the person
+    /// answered earlier in the session, or, the first time, what they
+    /// answer now. The question is asked in this Mac's turn, so one
+    /// question shows at a time, and decided again once the turn comes, in
+    /// case another call of the session was answered meanwhile.
+    pub(crate) fn consent(
+        &self,
+        session: SessionId,
+        class: Class,
+        call: &Call,
+    ) -> Result<(), CallError> {
+        match self.scheduler.consent(session, class) {
+            Decision::Allowed => return Ok(()),
+            Decision::Refused => return Err(CallError::NotAllowed(class)),
+            Decision::Ask => {}
+        }
+        let this_mac = MachineName::this_mac();
+        let mut turn = self.turn(&this_mac, call)?;
+        match self.scheduler.consent(session, class) {
+            Decision::Allowed => return Ok(()),
+            Decision::Refused => return Err(CallError::NotAllowed(class)),
+            Decision::Ask => {}
+        }
+        let question = ConsentQuestion {
+            client: self
+                .scheduler
+                .client(session)
+                .filter(|client| !client.trim().is_empty())
+                .unwrap_or_else(|| "An agent".into()),
+            action: class.described().into(),
+            timeout: CONSENT_TIMEOUT,
+        };
+        let by = self.machines.within(CONSENT_TIMEOUT + CALL_TIMEOUT);
+        let answer = match turn
+            .agent()
+            .run(&self.machines, &this_mac, by, |agent, by| {
+                agent.ask_consent(&question, by)
+            })? {
+            Consent::AllowForSession => Answer::AllowForSession,
+            Consent::Deny => Answer::Deny,
+            // An answer this build doesn't know allows nothing.
+            Consent::Unanswered | Consent::Unrecognized(_) => Answer::Unanswered,
+        };
+        self.scheduler.answer(session, class, answer);
+        match answer {
+            Answer::AllowForSession => Ok(()),
+            Answer::Deny => Err(CallError::NotAllowed(class)),
+            Answer::Unanswered => Err(CallError::Unanswered(class)),
+        }
+    }
+
     pub(crate) fn status(
         &self,
         machine: &MachineName,
         call: &Call,
     ) -> Result<MachineReport, CallError> {
+        match MachineKind::of(machine) {
+            MachineKind::Vm(vm) => self.vm_status(&vm, call),
+            MachineKind::ThisMac => self.this_mac_status(machine, call),
+        }
+    }
+
+    /// This Mac's: its agent's report, with no VMM or checkpoints.
+    fn this_mac_status(
+        &self,
+        machine: &MachineName,
+        call: &Call,
+    ) -> Result<MachineReport, CallError> {
+        let mut turn = self.turn(machine, call)?;
+        let by = self.machines.deadline();
+        let agent = match turn
+            .agent()
+            .run(&self.machines, machine, by, |agent, by| agent.status(by))
+        {
+            Ok(status) => AgentReport::Connected(status),
+            Err(error) => AgentReport::Unreachable(error.to_string()),
+        };
+        Ok(MachineReport {
+            status: ReportedStatus::ThisMac,
+            agent,
+            checkpoints: Vec::new(),
+            incomplete: Vec::new(),
+        })
+    }
+
+    fn vm_status(&self, machine: &MachineName, call: &Call) -> Result<MachineReport, CallError> {
         let mut turn = self.turn(machine, call)?;
         let status = self
             .machines
@@ -181,7 +286,7 @@ where
             }
         }
         Ok(MachineReport {
-            status,
+            status: ReportedStatus::Vm(status),
             agent,
             checkpoints,
             incomplete,

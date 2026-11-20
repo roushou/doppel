@@ -15,6 +15,8 @@ pub enum SpecError {
         "machine names are 1–32 characters: lowercase letters, digits and '-', starting with a letter or digit (got {0:?})"
     )]
     InvalidName(String),
+    #[error("\"this-mac\" names the Mac the daemon runs on; choose another name for a VM")]
+    ReservedName,
     #[error("invalid MAC address {0:?}; expected aa:bb:cc:dd:ee:ff")]
     InvalidMac(String),
     #[error("MAC address {0} is multicast; a NIC needs a unicast address")]
@@ -72,6 +74,51 @@ impl FromStr for MachineName {
 impl fmt::Display for MachineName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl MachineName {
+    /// The name of the Mac the daemon runs on (see [`MachineKind::ThisMac`]).
+    pub const THIS_MAC: &'static str = "this-mac";
+
+    /// [`Self::THIS_MAC`], as a name.
+    #[must_use]
+    pub fn this_mac() -> Self {
+        Self(Self::THIS_MAC.to_owned())
+    }
+}
+
+/// What a machine name leads to: a VM, which has a bundle and a VMM, or the
+/// Mac the daemon runs on, reached through its own agent. Resolved once from
+/// the name, so code past that point matches on the kind instead of
+/// comparing names.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MachineKind {
+    Vm(MachineName),
+    ThisMac,
+}
+
+impl MachineKind {
+    /// The target `name` leads to: [`MachineName::THIS_MAC`] is this Mac,
+    /// and every other name a VM.
+    #[must_use]
+    pub fn of(name: &MachineName) -> Self {
+        if name.as_str() == MachineName::THIS_MAC {
+            Self::ThisMac
+        } else {
+            Self::Vm(name.clone())
+        }
+    }
+
+    /// A name for a new VM: anything but this Mac's.
+    ///
+    /// # Errors
+    /// [`SpecError::ReservedName`] for this Mac's name.
+    pub fn new_vm(name: &MachineName) -> Result<MachineName, SpecError> {
+        match Self::of(name) {
+            Self::Vm(name) => Ok(name),
+            Self::ThisMac => Err(SpecError::ReservedName),
+        }
     }
 }
 
@@ -537,6 +584,20 @@ impl MachineSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_this_mac_s_name_leads_to_this_mac_and_no_vm_may_take_it() {
+        let this_mac: MachineName = MachineName::THIS_MAC.parse().unwrap();
+        assert_eq!(MachineName::this_mac(), this_mac);
+        let dev: MachineName = "dev".parse().unwrap();
+        assert_eq!(MachineKind::of(&this_mac), MachineKind::ThisMac);
+        assert_eq!(MachineKind::of(&dev), MachineKind::Vm(dev.clone()));
+        assert_eq!(MachineKind::new_vm(&dev), Ok(dev));
+        assert_eq!(MachineKind::new_vm(&this_mac), Err(SpecError::ReservedName));
+        // A near miss is an ordinary VM name.
+        let near: MachineName = "this-mac2".parse().unwrap();
+        assert_eq!(MachineKind::of(&near), MachineKind::Vm(near));
+    }
 
     #[test]
     fn display_points_follow_density() {

@@ -236,9 +236,9 @@ mod tests {
     #[test]
     fn an_incomplete_checkpoint_is_not_offered() {
         use doppel_desktop::agent::AgentReport;
-        use doppel_machine::vm::NextStart;
+        use doppel_machine::vm::{NextStart, ReportedStatus};
         let report = MachineReport {
-            status: Status::Stopped(NextStart::ColdBoot),
+            status: ReportedStatus::Vm(Status::Stopped(NextStart::ColdBoot)),
             agent: AgentReport::NotRunning,
             checkpoints: vec!["ready".parse().unwrap(), "broken".parse().unwrap()],
             incomplete: vec!["broken".parse().unwrap()],

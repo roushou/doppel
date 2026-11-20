@@ -22,6 +22,7 @@ use super::{
     SessionView,
 };
 use crate::call_events::SessionCall;
+use crate::consent::{self, Class, Decision};
 use crate::recording::Recordings;
 use doppel_host::machines::AgentConnection;
 
@@ -228,6 +229,14 @@ impl Waiting {
 
     pub(crate) fn list(&self) -> Vec<SessionView> {
         self.state().scheduler.list()
+    }
+
+    pub(crate) fn consent(&self, id: SessionId, class: Class) -> Decision {
+        self.state().scheduler.consent(id, class)
+    }
+
+    pub(crate) fn answer(&self, id: SessionId, class: Class, answer: consent::Answer) {
+        self.state().scheduler.answer(id, class, answer);
     }
 
     pub(crate) fn holds(&self, by: ConnectionId, machine: &MachineName) -> bool {
