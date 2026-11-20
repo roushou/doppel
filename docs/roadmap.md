@@ -106,8 +106,9 @@ Drive the user's real Mac with the same tools, with consent scoped by app and
 by action, and every call visible and interruptible as it is for a VM. The
 agent can listen on a unix socket on this Mac (`doppel-agent --socket
 PATH`): owner-only, serving only this user's connections. doppeld doesn't
-reach it yet, and nothing else exists. Not designed yet; the consent model
-is the first question.
+reach it yet, and nothing else exists. A proposed design, with its steps
+and open questions, is in [host-mode.md](host-mode.md); its steps start once
+it is agreed.
 
 ### 6. Fleets
 
