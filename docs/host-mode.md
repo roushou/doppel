@@ -2,9 +2,12 @@
 
 How an agent drives the user's own Mac with the same tools it uses on a VM.
 Steps 1 and 2 below are built: an MCP session can see and use this Mac's
-apps, each app once the person allows it. The rest is a proposal. What is built is described in
-[doppeld.md](doppeld.md) and [mcp.md](mcp.md) too; this file keeps the
-whole design until the steps are done.
+apps, each app once the person allows it. Their consent question is still
+drawn by the agent; the design below moves everything the person sees and
+touches into Doppel.app, the daemon in the menu bar. The rest is a
+proposal. What is built is described in [doppeld.md](doppeld.md) and
+[mcp.md](mcp.md) too; this file keeps the whole design until the steps are
+done.
 
 ## What it is for, and what it isn't
 
@@ -111,7 +114,8 @@ denies it to be used. `Never` is Doppel's own apps (`dev.doppel.*`), which
 no answer can allow. An app the agent can't name by a bundle identifier
 can't be allowed either.
 
-`Ask` holds the call in this Mac's turn while the question is on screen, so
+`Ask` holds the call in this Mac's turn while Doppel.app asks (see
+[The person's side](#the-persons-side-doppelapp)), so
 one question shows at a time, and the decision is taken again once the turn
 comes. The person's answer (allow for this session, or deny) or a timeout
 (two minutes) settles it. A denial is kept for the session: later calls are
@@ -153,51 +157,101 @@ acts:
 
 The scope travels on the agent's request envelope (`AgentRequest.scope`),
 under `CAPABILITY_APP_SCOPE`; an agent given a scope refuses `exec` and the
-file requests outright. Golden images keep their older agent and
-never see the field. The host's agent always comes from the current install,
-so it supports it.
+file requests outright.
 
-### Prompts the agent can't answer
+## The person's side: Doppel.app
 
-A consent prompt drawn on the real screen sits within reach of the agent's
-own input. Three layers keep the agent from approving itself:
+Everything the person at this Mac sees and touches belongs to the process
+that owns the state it shows: the daemon. doppeld becomes **Doppel.app**, a
+menu-bar app (no Dock icon) whose program is the `doppel` binary. There is
+one owner of sessions, grants and control, and no copy of them anywhere
+else: the menu shows the scheduler's state, and every button is a call into
+it.
 
-1. **The agent asks** (`AskConsent`), in a panel of its own that floats
-   above other windows without activating the agent. The agent is the one
-   process always running in host mode; the desktop console often isn't.
-2. **The panel ignores this process's events.** Every event the agent posts
-   carries its process ID (`kCGEventSourceUnixProcessID`), and the panel
-   drops those before they reach its buttons.
-3. **The agent never hands out refs to its own windows:** a snapshot of its
-   own process is refused, so no `act` can press the panel's buttons.
-   Doppel's own apps are never in scope and can't be granted.
+The agent stays what it is in a VM: eyes and hands. It captures, snapshots,
+acts and checks the app scope right before it acts, and draws nothing for
+the person. On this Mac it gains one request, to hold input (below).
 
-Consent is given only at the Mac itself. A remote console, whether over SSH
-or the web console, can watch and pause a session but can't grant anything.
+### The app and its process
 
-## Visible and interruptible
+- **Bundle:** `Doppel.app` holds the signed `doppel` binary
+  (`Contents/MacOS/doppel`); the CLI on the `PATH` is a link to it, so there
+  is still one binary to sign and ship. The bundle gives macOS a stable
+  identity for its permission grants (Input Monitoring, below), which a bare
+  binary loses on every upgrade.
+- **Always running:** the LaunchAgent (`dev.doppel.doppeld`) keeps its
+  socket and adds `RunAtLoad` and `KeepAlive`, limited to the login (Aqua)
+  session: the daemon starts at login and is restarted if it stops,
+  including when it stops for an upgrade. Without a login session (over
+  SSH alone) it still starts on the first connection, with no menu-bar item.
+- **Main thread:** AppKit runs on the process's main thread; serving runs
+  on threads of its own, as now. The menu-bar code is a port the daemon
+  declares (`Person`) and the shell implements, so the daemon's logic
+  stays testable without AppKit, with a fake person.
 
-A person driving a VM watches it in a console. For the real Mac, the person
-is usually at the Mac itself, so the screen they are looking at is the
-place to show what's happening:
+### The menu-bar item
 
-- **An on-screen indicator** while a session drives `this-mac`. It is a
-  small floating panel from the desktop console showing the session's name,
-  the current call's caption and its `why`, plus Pause and Stop. The
-  agent's screenshots and snapshots leave it out, the same way they leave
-  out the screen probe.
-- **Touching the Mac takes control.** An event tap in the console sees
-  hardware input, telling it apart from the agent's events by source PID.
-  When the person moves the mouse or presses a key while a session is
-  acting, the console sends `TakeControl`. That uses the existing
-  `HumanControl` state: the agent's calls wait, and its next result notes
-  that a person had control. The person hands back from the indicator. The
-  person never has to fight the agent for the pointer.
-- **A pause key** that the agent can't press, checked the same way by
-  source PID, pauses every session on `this-mac`.
-- **Traces** record each consent question and its answer as lines
-  (`by: "person"`). The trace already records person-driven stretches the
-  same way, so replay shows why a call waited or was refused.
+The item is the indicator. It shows by its icon, not by text:
+
+| Icon           | When                                     |
+| -------------- | ---------------------------------------- |
+| outline        | no session is open                       |
+| filled         | sessions drive VMs only                  |
+| filled, accent | a session drives this Mac                |
+| hand           | the person at this Mac has control       |
+| paused         | every session driving this Mac is paused |
+
+Its menu lists the open sessions: each one's client, its machines and the
+call it is running. Each session has Pause or Resume; a session driving
+this Mac also has Stop, which ends it. While the person has control, the
+menu's first item is Hand Back. This is the same control the consoles
+have, for VMs and this Mac alike.
+
+### Consent questions
+
+Doppel.app asks, in a panel of its own that floats above other windows
+without activating anything. The daemon decides, asks and records the
+answer in one process; nothing travels to the agent and back.
+
+Three layers keep an agent from answering for the person:
+
+1. **Hardware input only.** The panel takes events whose source process
+   is 0, the window server's for a person's own mouse and keyboard, and
+   drops any a process posted: the agent's input, or anything an agent ran.
+2. **Never in scope.** Doppel's own apps (`dev.doppel.*`) can't be
+   granted, so the agent never snapshots, clicks or types into the panel or
+   the menu.
+3. **Only at the Mac.** A remote console can watch and pause a session but
+   can't grant anything.
+
+### Taking control
+
+- **Touching the Mac takes control.** While a session drives this Mac,
+  Doppel.app watches input with a listen-only event tap (it needs Input
+  Monitoring, asked for when host mode is enabled). An event from the
+  hardware (source process 0) that isn't an answer to its own panel or menu
+  takes control: the scheduler's control of `this-mac` goes to the person,
+  the same state a console's Take Control sets, and the agents' calls wait.
+- **The agent stops at once.** Taking control also sends the agent
+  `HoldInput`. Until it is released, the agent refuses input and element
+  actions with `PersonHasControl`, and typing already under way stops at
+  the next character (the error says it stopped part way). The daemon
+  releases it when the person hands back; it holds the only state, and the
+  agent's hold follows it.
+- **Handing back** is the menu's Hand Back. The next result of each session
+  that used this Mac notes that a person had control, so it looks again
+  before relying on an earlier snapshot.
+- **Holders.** Control is held by a console's connection or by the person
+  at this Mac (`Holder::{Connection, ThisMacPerson}`); a console can't take
+  `this-mac`.
+
+### Traces
+
+Each consent question and its answer, and each stretch a person had
+control, is a trace line by `person`, so a replay shows why a call waited
+or was refused.
+
+## Live view and video
 
 Video of the real Mac is left out of the first version. A VM's frames come
 from its VMM's display and encoder, and the real Mac has no VMM. A later
@@ -209,46 +263,49 @@ took, and remote consoles show the timeline without a live screen.
 
 ## Where the code goes
 
-No new crate. Each part has an owner already:
+| Part                                                 | Home                                                                                                 |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `MachineKind::{Vm, ThisMac}`, the reserved name      | `doppel-machine::machine`, beside `MachineName`                                                      |
+| Where this Mac's agent lives (`ThisMacDir`)          | `doppel-machine::bundle`, beside the daemon's socket                                                 |
+| Which request works on which kind (`OnThisMac`)      | `doppel-daemon::requests::handle`, read on arrival; unsupported unless a kind says otherwise         |
+| Action classes, grants, `Grants::decide`             | `doppel-daemon::consent`, a pure module with its source test; each session's grants in the scheduler |
+| Who holds control (`Holder`)                         | `doppel-daemon::scheduler::control`                                                                  |
+| The `Person` port: ask, show state, report touches   | declared in `doppel-daemon`; a fake in its tests                                                     |
+| Menu-bar item, consent panel, event tap              | `doppel-menubar` (new crate, AppKit through `objc2`), implementing `Person`                          |
+| Wiring the daemon to the menu bar on the main thread | `doppel-cli` (`doppel daemon run`), the composition root                                             |
+| `Doppel.app` bundle, LaunchAgent at login            | `scripts/build.sh`, `doppel-cli` (`launchd`)                                                         |
+| Connecting to the agent's socket                     | `doppel-host::machines::ThisMac`: a peer check (`getpeereid`), then `AgentClient::connect`           |
+| Scope, `OutOfScope`, `HoldInput`, `PersonHasControl` | `doppel.agent.v1` and `doppel.common.v1`, under their capabilities; the agent's handlers             |
+| `doppel host enable/disable/status`                  | `doppel-cli` (`commands::host`, the job in `launchd`)                                                |
 
-| Part                                                   | Home                                                                                                 |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `MachineKind::{Vm, ThisMac}`, the reserved name        | `doppel-machine::machine`, beside `MachineName`                                                      |
-| Where this Mac's agent lives (`ThisMacDir`)            | `doppel-machine::bundle`, beside the daemon's socket                                                 |
-| Which request works on which kind (`OnThisMac`)        | `doppel-daemon::requests::handle`, read on arrival; unsupported unless a kind says otherwise         |
-| Action classes, grants, `Grants::decide`               | `doppel-daemon::consent`, a pure module with its source test; each session's grants in the scheduler |
-| Connecting to the agent's socket                       | `doppel-host::machines::ThisMac`: a peer check (`getpeereid`), then `AgentClient::connect`           |
-| The agent connection for either kind                   | `AgentConnection::client` matches on `MachineKind`                                                   |
-| A report of either kind                                | `ReportedStatus::{Vm(Status), ThisMac}` in `MachineReport`; `Status` stays a VM's                    |
-| `AskConsent`, `ConsentAnswer`                          | `doppel.agent.v1`, under `CAPABILITY_CONSENT`; the agent's `ConsentPanel`                            |
-| Scope, `OutOfScope`, `RecognizeText`, filtered capture | `doppel.agent.v1`, under new capabilities; the agent's handlers                                      |
-| Indicator, event tap                                   | `doppel-console` (`macos` platform only)                                                             |
-| `doppel host enable/disable/status`                    | `doppel-cli` (`commands::host`, the job in `launchd`)                                                |
+`doppel-menubar` is a crate, not a module of the daemon, because it brings
+a dependency set the daemon must not have: AppKit. The daemon stays
+testable headless, and its only view of the person is the port.
 
 ## Steps
 
 Each step ends in something that works and has its own "done when". They
 land on one branch, `host-mode`.
 
-1. **Reach, look only (built).** `doppel host enable`, `MachineKind`, the socket
-   connection, the tool table enforced with `Unsupported`, and the Look grant
-   at the scope of the whole session (one prompt, any app). Done when:
-   `doppel mcp --machine this-mac` can `status` and `snapshot` the real Mac
-   after one approval, and `stop`, `rollback` and `via: "host"` are refused
-   with a reason.
-2. **Consent by app and action (built).** Action classes, per-app grants, `Ask`
-   holding the queue, prompts that ignore synthetic input, scope enforced in
-   the agent, and filtered screenshots. Done when: an agent allowed only
-   Look and Act in TextEdit can type there, and is refused, with the app
-   named, when it clicks into or switches to any other app. Its screenshots
-   show no other app's windows.
-3. **Watching and taking over.** The indicator, touch-to-take-control, the
-   pause key, and consent in traces. Done when: moving the mouse during a
-   session pauses its calls until the person hands back, and the trace shows
-   that stretch and each consent answer.
-4. **Run and files.** `exec`, `read_file` and `write_file` behind their
+1. **Reach, look only (built).** `doppel host enable`, `MachineKind`, the
+   socket connection, the tool table enforced with `Unsupported`.
+2. **Consent by app and action (built).** Look and Act grants per app, the
+   scope checked in the agent, screenshots filtered to allowed apps. Its
+   question is still the agent's panel (`AskConsent`), which step 3
+   removes.
+3. **Doppel.app.** The bundle, the LaunchAgent at login, the `Person` port
+   and `doppel-menubar` with the menu-bar item, its session menu (Pause,
+   Resume, Stop) and the consent panel. The agent loses `AskConsent` and
+   its panel. Done when: a session on this Mac is asked in Doppel.app's
+   panel, the icon shows it driving, and Pause from the menu holds its next
+   call, for a session on a VM as well.
+4. **Taking control.** The event tap, `Holder::ThisMacPerson`,
+   `HoldInput`, and consent and control in traces. Done when: moving the
+   mouse during a session holds its calls and stops typing under way, Hand
+   Back lets them go on with the note, and the trace shows both.
+5. **Run and files.** `exec`, `read_file` and `write_file` behind their
    whole-Mac grant, and `find_text` over `RecognizeText`.
-5. **A live view and video.** The agent-side stream, for recordings and
+6. **A live view and video.** The agent-side stream, for recordings and
    remote consoles.
 
 ## Open questions
@@ -263,3 +320,5 @@ land on one branch, `host-mode`.
 - **Remote watching.** Should a web console see the real Mac's screen, even
   filtered to allowed apps, or should host mode stay local to the Mac until
   the person opts in?
+- **What Stop tells the client.** Ending a session refuses its later calls;
+  whether its MCP client is also disconnected, or told why, is open.

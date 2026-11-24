@@ -119,7 +119,9 @@ on the `host-mode` branch.
   live: typing in TextEdit once it was allowed, a click into another app
   held until the person answered, screenshots showing TextEdit alone, and
   the menu bar refused. The Deny answer is tested only without a person.
-- Next: step 3, watching and taking over.
+- Next: step 3, Doppel.app: the daemon as a menu-bar app that shows the
+  sessions, pauses them and asks for consent, in place of the agent's
+  panel. Then step 4, taking control by touching the Mac.
 
 ### 6. Fleets
 
