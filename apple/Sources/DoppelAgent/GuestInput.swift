@@ -10,7 +10,9 @@ import DoppelKeys
 import DoppelWire
 
 enum GuestInput {
-    static func send(_ input: Doppel_Common_V1_Input) throws {
+    /// Posts `input`, stopping between characters once `gate` says the
+    /// person at this Mac took control.
+    static func send(_ input: Doppel_Common_V1_Input, gate: ControlGate) throws {
         guard AXIsProcessTrusted() else { throw AgentError.permissionMissing(.accessibility) }
         let source = CGEventSource(stateID: .hidSystemState)
         switch input.action {
@@ -109,7 +111,8 @@ enum GuestInput {
                 event.post(tap: .cghidEventTap)
             }
         case .typeText(let typing):
-            for character in typing.text {
+            for (n, character) in typing.text.enumerated() {
+                try gate.check(partway: n > 0)
                 if character == "\n" || character == "\r\n" {
                     // Explicit empty flags: an event from a .hidSystemState source can
                     // otherwise carry modifiers left over from a preceding chord, and

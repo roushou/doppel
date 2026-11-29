@@ -4,9 +4,20 @@
 //!
 //! A pure state machine: `(state, event) -> (state, actions)`, with
 //! illegal transitions as typed errors. `H` names who holds it (in the
-//! daemon, a connection).
+//! daemon, a [`Holder`]).
 
 use std::time::{Duration, Instant};
+
+use super::ConnectionId;
+
+/// Who has a machine's control in the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// A console, on its connection.
+    Connection(ConnectionId),
+    /// The person at this Mac, by touching it.
+    ThisMacPerson,
+}
 
 /// A machine's control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

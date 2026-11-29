@@ -34,6 +34,13 @@ message AgentRequest {
     // Answered with Done. Needs CAPABILITY_SCREEN_PROBE.
     ShowProbe show_probe = 19;
     HideProbe hide_probe = 20;
+    // The person at this Mac took control: until ReleaseInput, input and
+    // element actions are refused with PersonHasControl, and typing under
+    // way stops at the next character. Answered with Done at once, even
+    // while another request runs. Needs CAPABILITY_HOLD_INPUT.
+    HoldInput hold_input = 22;
+    // They handed back: input and actions go on. Answered with Done.
+    ReleaseInput release_input = 23;
   }
   // Once AskConsent: the person is asked by Doppel.app now.
   reserved 21;
@@ -131,6 +138,9 @@ message ShowProbe {
 
 // Removes the probe, if one shows.
 message HideProbe {}
+
+message HoldInput {}
+message ReleaseInput {}
 
 // --- Accessibility ---------------------------------------------------------
 // The agent ships a raw, flat tree. Compaction, refs and diffing are core

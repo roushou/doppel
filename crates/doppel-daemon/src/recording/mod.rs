@@ -308,12 +308,34 @@ impl Recordings {
         if let Some(segment) = segment {
             self.caption(&segment, since, until, CAPTION);
         }
+        self.by_person(machine, (since, until), CAPTION, Traced::Done);
+    }
+
+    /// The person at `machine` was asked `question` at `asked`, and it was
+    /// settled at `settled`: a line in the trace, `outcome` saying how.
+    pub(crate) fn answered(
+        &self,
+        machine: &MachineName,
+        (asked, settled): (Instant, Instant),
+        question: &str,
+        outcome: Traced,
+    ) {
+        self.by_person(machine, (asked, settled), question, outcome);
+    }
+
+    fn by_person(
+        &self,
+        machine: &MachineName,
+        (since, until): (Instant, Instant),
+        caption: &str,
+        outcome: Traced,
+    ) {
         self.trace(&TraceEntry {
             started: since,
             ended: until,
             machine: Some(machine),
-            caption: CAPTION,
-            outcome: Traced::Done,
+            caption,
+            outcome,
             waited: None,
             queued: None,
             by: Actor::Person,

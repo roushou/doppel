@@ -134,11 +134,13 @@ if [[ "$published" == no ]]; then
   out="$root/target/release"
   rm -rf "$dist"
   mkdir -p "$dist/$name"
-  for file in doppel doppel-vmm doppel-agent.zip doppel-agent.build-id doppel-agent.csreq; do
+  ditto "$out/Doppel.app" "$dist/$name/Doppel.app"
+  for file in doppel-vmm doppel-agent.zip doppel-agent.build-id doppel-agent.csreq; do
     cp "$out/$file" "$dist/$name/"
   done
+  ln -s "Doppel.app/Contents/MacOS/doppel" "$dist/$name/doppel"
   cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$dist/$name/"
-  for program in doppel doppel-vmm; do
+  for program in Doppel.app doppel-vmm; do
     codesign --verify --strict "$dist/$name/$program"
   done
   built="$("$dist/$name/doppel" --version)"
@@ -178,9 +180,9 @@ class Doppel < Formula
   depends_on :macos
 
   def install
-    # Together, so doppel finds the VMM and the guest agent beside it.
-    libexec.install "doppel", "doppel-vmm", "doppel-agent.zip", "doppel-agent.build-id", "doppel-agent.csreq"
-    bin.install_symlink libexec/"doppel"
+    # Together, so doppel finds the VMM and the guest agent beside its app.
+    libexec.install "Doppel.app", "doppel-vmm", "doppel-agent.zip", "doppel-agent.build-id", "doppel-agent.csreq"
+    bin.install_symlink libexec/"Doppel.app/Contents/MacOS/doppel"
   end
 
   def caveats

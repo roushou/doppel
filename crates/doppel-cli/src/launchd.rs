@@ -1,6 +1,7 @@
-//! Doppel's launchd agents. doppeld: launchd binds the daemon's socket at
-//! login and starts `doppel daemon run --launchd` on the first connection
-//! to it, so nothing runs until a client needs it. This Mac's agent
+//! Doppel's launchd agents. doppeld: launchd binds the daemon's socket and
+//! starts `doppel daemon run --launchd` at login, keeping it running so its
+//! menu-bar item is there; it starts again after it stops, for an upgrade
+//! or `doppel daemon stop`. This Mac's agent
 //! (`doppel host enable`): launchd keeps it running in the login session.
 //!
 //! [`LaunchAgent`] and [`ThisMacAgentJob`] are the jobs' descriptions and
@@ -36,9 +37,9 @@ impl LaunchAgent {
             .join(format!("{}.plist", Self::LABEL))
     }
 
-    /// The property list. No `KeepAlive` and no `RunAtLoad`: launchd starts
-    /// the daemon only when a client connects. The socket is the user's
-    /// own (mode 0600, written in decimal as plists take it).
+    /// The property list. `RunAtLoad` and `KeepAlive`: the daemon runs from
+    /// login on, and again whenever it stops. The socket is the user's own
+    /// (mode 0600, written in decimal as plists take it).
     pub(crate) fn plist(&self) -> String {
         let arguments: String = self
             .program
@@ -55,6 +56,10 @@ impl LaunchAgent {
 	<key>ProgramArguments</key>
 	<array>
 {arguments}	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
 	<key>Sockets</key>
 	<dict>
 		<key>{sockets}</key>
@@ -337,7 +342,7 @@ impl Service {
         Self::remove_if_present(&self.agent.socket)
     }
 
-    /// Stops the running daemon, if one runs; the next client starts it.
+    /// Stops the running daemon, if one runs; launchd starts it again.
     pub(crate) fn stop(&self) -> Result<Option<u32>> {
         match self.launchctl.state()? {
             JobState::Running { pid } => {
@@ -464,7 +469,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_plist_starts_the_daemon_on_demand_on_a_private_socket() {
+    fn the_plist_keeps_the_daemon_running_on_a_private_socket() {
         let agent = LaunchAgent {
             program: [
                 "/opt/doppel/doppel",
@@ -485,7 +490,8 @@ mod tests {
         assert!(plist.contains("<string>/Users/a &amp; b/Doppel</string>"));
         assert!(plist.contains("<string>--launchd</string>"));
         assert!(plist.contains("<key>SockPathMode</key>\n\t\t\t<integer>384</integer>"));
-        assert!(!plist.contains("KeepAlive") && !plist.contains("RunAtLoad"));
+        assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>"));
     }
 
     #[test]

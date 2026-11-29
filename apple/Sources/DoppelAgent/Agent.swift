@@ -13,10 +13,14 @@ typealias Outcome = Doppel_Agent_V1_AgentResponse.OneOf_Outcome
 public final class Agent {
     private let ax = AxSnapshotter()
     private let probe = ScreenProbe()
+    /// Shared with the server's connections, which hold and release it.
+    private let gate: ControlGate
 
-    public init() {}
+    public init(gate: ControlGate = ControlGate()) {
+        self.gate = gate
+    }
 
-    public static let capabilities: [Doppel_Common_V1_Capability] = [.screenshot, .input, .axSnapshot, .axObserve, .axAction, .exec, .files, .events, .screenProbe, .appScope]
+    public static let capabilities: [Doppel_Common_V1_Capability] = [.screenshot, .input, .axSnapshot, .axObserve, .axAction, .exec, .files, .events, .screenProbe, .appScope, .holdInput]
 
     public func handle(_ agentRequest: Doppel_Agent_V1_AgentRequest) async -> Doppel_Agent_V1_AgentResponse.OneOf_Outcome {
         let scope = AppScope.of(agentRequest)
@@ -27,12 +31,14 @@ public final class Agent {
             case .captureScreen(let request):
                 return .image(try await ScreenCapture.capture(request, scope: scope))
             case .input(let input):
+                try gate.check()
                 try scope?.check(input: input)
-                try GuestInput.send(input)
+                try GuestInput.send(input, gate: gate)
                 return .done(.init())
             case .takeAxSnapshot(let request):
                 return .axSnapshot(try ax.snapshot(request, scope: scope))
             case .performAxAction(let request):
+                try gate.check()
                 try ax.perform(request, scope: scope)
                 return .done(.init())
             case .exec(let request):
@@ -50,6 +56,12 @@ public final class Agent {
                 return .done(.init())
             case .hideProbe:
                 probe.hide()
+                return .done(.init())
+            case .holdInput:
+                gate.set(.person)
+                return .done(.init())
+            case .releaseInput:
+                gate.set(.agents)
                 return .done(.init())
             case .subscribe:
                 // A connection's own business: AgentConnection answers it.
@@ -123,6 +135,7 @@ enum AgentError: Error {
     case invalidState(String)
     case failed(String)
     case outOfScope(Doppel_Common_V1_OutOfScope)
+    case personHasControl(partway: Bool)
 
     var wire: Doppel_Common_V1_Error {
         switch self {
@@ -134,6 +147,7 @@ enum AgentError: Error {
         case .invalidState(let reason): .with { $0.invalidState.reason = reason }
         case .failed(let message): .with { $0.internal.message = message }
         case .outOfScope(let app): .with { $0.outOfScope = app }
+        case .personHasControl(let partway): .with { $0.personHasControl.partway = partway }
         }
     }
 }

@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use doppel_host::capabilities::{OsEntropy, SystemClock, WallClock as _};
 
-use doppel_daemon::person::MenuInbox;
+use doppel_daemon::person::PersonInbox;
 
 use crate::context::Context;
 use crate::menu_bar::MenuBar;
@@ -26,14 +26,15 @@ pub(crate) enum DaemonCommand {
         #[arg(long)]
         launchd: bool,
     },
-    /// Install doppeld as a LaunchAgent: launchd listens on its socket from
-    /// login and starts it on the first connection.
+    /// Install doppeld as a LaunchAgent: launchd runs it from login on, with
+    /// its menu-bar item, and starts it again whenever it stops.
     Install,
     /// Unload and remove the LaunchAgent. Machines it started keep running.
     Uninstall,
     /// Whether the LaunchAgent is installed and the daemon runs.
     Status,
-    /// Stop the running daemon; the next client starts it again.
+    /// Stop the running daemon; launchd starts it again, so it picks up a
+    /// new build.
     Stop,
     /// The end of the daemon's log.
     Logs {
@@ -133,7 +134,7 @@ fn serve(ctx: Context, source: SocketSource) -> Result<Report> {
     );
     // In a login session, Doppel shows in the menu bar and asks there;
     // without one (over SSH), no one is asked and nothing is allowed.
-    let (actions, inbox) = MenuInbox::channel();
+    let (actions, inbox) = PersonInbox::channel();
     let (daemon, menu_bar) = match MenuBar::start(actions) {
         Some((menu_bar, person)) => (
             daemon.with_person(Box::new(person), inbox),

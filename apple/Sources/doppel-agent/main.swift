@@ -27,7 +27,10 @@ let server: AgentServer
 do { server = try AgentServer(listening: listener) } catch {
     FileHandle.standardError.write(Data("doppel-agent: \(error)\n".utf8)); exit(1)
 }
-let agent = MainActor.assumeIsolated { Agent() }
+// Whether the person at this Mac holds input: set by connections, checked
+// by the agent as it acts.
+let gate = ControlGate()
+let agent = MainActor.assumeIsolated { Agent(gate: gate) }
 let events = EventHub()
 let watcher = MainActor.assumeIsolated { UiWatcher(hub: events) }
 server.serve(hello: .with {
@@ -35,7 +38,7 @@ server.serve(hello: .with {
     $0.softwareVersion = "doppel-agent 0.1.0"
     $0.buildID = Agent.buildID
     $0.capabilities = Agent.capabilities
-}, events: events) { request in await agent.handle(request) }
+}, events: events, gate: gate) { request in await agent.handle(request) }
 
 let granted = MainActor.assumeIsolated { Agent.grantedPermissions }
 print("doppel-agent \(Agent.buildID.isEmpty ? "(bare binary)" : "build \(Agent.buildID)") listening on \(listener); granted: \(granted.isEmpty ? "none" : granted.map { "\($0)" }.joined(separator: ", "))")

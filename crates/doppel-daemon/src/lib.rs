@@ -126,8 +126,8 @@ pub struct Daemon<C, F> {
     serving: serving::Serving,
     /// The person at this Mac's screen: Doppel.app's menu bar, or no one.
     person: Box<dyn person::Person>,
-    /// What the person picks in the menu, taken while the daemon serves.
-    menu: Mutex<Option<person::MenuInbox>>,
+    /// What the person does, taken while the daemon serves.
+    person_actions: Mutex<Option<person::PersonInbox>>,
 }
 
 impl<C: WallClock, F: Filesystem> Daemon<C, F> {
@@ -145,16 +145,20 @@ impl<C: WallClock, F: Filesystem> Daemon<C, F> {
             web,
             serving: serving::Serving::default(),
             person: Box::new(person::NoPerson),
-            menu: Mutex::new(None),
+            person_actions: Mutex::new(None),
         }
     }
 
     /// The person at this Mac's screen, shown the menu and asked questions
-    /// from now on; what they pick in the menu arrives in `menu`.
+    /// from now on; what they do arrives in `actions`.
     #[must_use]
-    pub fn with_person(mut self, person: Box<dyn person::Person>, menu: person::MenuInbox) -> Self {
+    pub fn with_person(
+        mut self,
+        person: Box<dyn person::Person>,
+        actions: person::PersonInbox,
+    ) -> Self {
         self.person = person;
-        self.menu = Mutex::new(Some(menu));
+        self.person_actions = Mutex::new(Some(actions));
         self
     }
 
@@ -261,15 +265,15 @@ where
             scope.spawn(|| self.web.supervise(self));
             // Those a daemon before this one made and didn't remove.
             scope.spawn(|| self.remove_leftover_temporary_machines());
-            // The person at this Mac: the menu they see, and what they pick.
+            // The person at this Mac: the menu they see, and what they do.
             scope.spawn(|| self.show_menu());
-            let menu = self
-                .menu
+            let actions = self
+                .person_actions
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
-            if let Some(menu) = menu {
-                scope.spawn(move || self.take_menu_actions(&menu));
+            if let Some(actions) = actions {
+                scope.spawn(move || self.take_person_actions(&actions));
             }
             let accepted = if self.serving.wake_with(wake) {
                 self.accept(listener, &woken, replaced, scope)

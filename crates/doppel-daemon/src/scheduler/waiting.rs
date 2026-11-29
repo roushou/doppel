@@ -12,14 +12,14 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::scheduler::control::{ControlError, ControlEvent};
+use crate::scheduler::control::{ControlError, ControlEvent, Holder};
 use crate::scheduler::session::{SessionEnd, SessionEvent};
 use doppel_machine::machine::MachineName;
 use doppel_protocol::transport::{Cancel, Hook};
 
 use super::{
-    Action, CallId, Cancelled, Cleared, ConnectionId, Event, PauseError, Scheduler, SessionId,
-    SessionView,
+    Action, CallId, Cancelled, Cleared, ConnectionId, Event, Overview, PauseError, Scheduler,
+    SessionId, SessionView,
 };
 use crate::call_events::SessionCall;
 use crate::consent::{self, Class, Decision};
@@ -151,15 +151,15 @@ impl Waiting {
         made
     }
 
-    /// The sessions once something changed after `seen` (a generation this
+    /// The overview once something changed after `seen` (a generation this
     /// returned before; 0 at first), or after `wait` with nothing changed.
-    /// With the generation they're as of.
-    pub(crate) fn changes(&self, seen: u64, wait: Duration) -> (u64, Vec<SessionView>) {
+    /// With the generation it's as of.
+    pub(crate) fn changes(&self, seen: u64, wait: Duration) -> (u64, Overview) {
         let (state, _timeout) = self
             .changed
             .wait_timeout_while(self.state(), wait, |state| state.generation == seen)
             .unwrap_or_else(PoisonError::into_inner);
-        (state.generation, state.scheduler.list())
+        (state.generation, state.scheduler.overview())
     }
 
     /// Takes `step`, carrying out what follows.
@@ -274,7 +274,7 @@ impl Waiting {
         self.state().scheduler.answer(id, class, app, answer);
     }
 
-    pub(crate) fn holds(&self, by: ConnectionId, machine: &MachineName) -> bool {
+    pub(crate) fn holds(&self, by: Holder, machine: &MachineName) -> bool {
         self.state().scheduler.holds(by, machine)
     }
 
@@ -295,33 +295,33 @@ impl Waiting {
         Ok(())
     }
 
-    /// A person on connection `by` takes control of `machine`.
+    /// A person, `by`, takes control of `machine`.
     pub(crate) fn take_control(
         &self,
-        by: ConnectionId,
+        by: Holder,
         machine: &MachineName,
         at: Instant,
-    ) -> Result<(), ControlError<ConnectionId>> {
+    ) -> Result<(), ControlError<Holder>> {
         self.control(machine, ControlEvent::Take { by, at })
     }
 
     pub(crate) fn hand_back(
         &self,
-        by: ConnectionId,
+        by: Holder,
         machine: &MachineName,
         at: Instant,
-    ) -> Result<(), ControlError<ConnectionId>> {
+    ) -> Result<(), ControlError<Holder>> {
         self.control(machine, ControlEvent::HandBack { by, at })
     }
 
     fn control(
         &self,
         machine: &MachineName,
-        event: ControlEvent<ConnectionId>,
-    ) -> Result<(), ControlError<ConnectionId>> {
+        event: ControlEvent<Holder>,
+    ) -> Result<(), ControlError<Holder>> {
         let effects = self.change(|state| {
             let actions = state.scheduler.control(machine, event)?;
-            Ok::<_, ControlError<ConnectionId>>(state.apply(actions))
+            Ok::<_, ControlError<Holder>>(state.apply(actions))
         })?;
         let _finished = effects.carry_out();
         Ok(())

@@ -36,6 +36,8 @@ pub(crate) mod control;
 pub(crate) mod session;
 
 use control::{Control, ControlAction, ControlError, ControlEvent};
+
+pub(crate) use control::Holder;
 use session::{SessionAction, SessionEnd, SessionError, SessionEvent, SessionState};
 
 pub(crate) use waiting::{AgentConnections, Begun, Call, Turn, Waiting};
@@ -97,6 +99,15 @@ pub(crate) struct SessionView {
     pub(crate) state: SessionState,
 }
 
+/// What the person at this Mac is shown: the sessions, and who has this
+/// Mac.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Overview {
+    pub(crate) sessions: Vec<SessionView>,
+    /// Who has control of this Mac, if a person does.
+    pub(crate) this_mac: Option<Holder>,
+}
+
 /// An input to the scheduler: what a call asks of it, or tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -143,7 +154,7 @@ pub(crate) struct Scheduler {
     next_call: u64,
     sessions: BTreeMap<SessionId, Session>,
     /// Machines a person controls; the others are the agents'.
-    control: HashMap<MachineName, Control<ConnectionId>>,
+    control: HashMap<MachineName, Control<Holder>>,
     /// Only machines with a call in line, or holding the turn.
     lines: HashMap<MachineName, Line>,
     calls: BTreeMap<CallId, CallState>,
@@ -382,8 +393,8 @@ impl Scheduler {
     pub(crate) fn control(
         &mut self,
         machine: &MachineName,
-        event: ControlEvent<ConnectionId>,
-    ) -> Result<Vec<Action>, ControlError<ConnectionId>> {
+        event: ControlEvent<Holder>,
+    ) -> Result<Vec<Action>, ControlError<Holder>> {
         let at = match event {
             ControlEvent::Take { at, .. }
             | ControlEvent::HandBack { at, .. }
@@ -428,7 +439,8 @@ impl Scheduler {
         let held: Vec<MachineName> = self.control.keys().cloned().collect();
         let mut actions = Vec::new();
         for machine in held {
-            match self.control(&machine, ControlEvent::Left { holder: by, at }) {
+            let holder = Holder::Connection(by);
+            match self.control(&machine, ControlEvent::Left { holder, at }) {
                 Ok(more) => actions.extend(more),
                 // Leaving is never refused.
                 Err(
@@ -448,11 +460,16 @@ impl Scheduler {
             .map(|session| session.client.as_str())
     }
 
-    /// Whether connection `by` has control of `machine`.
-    pub(crate) fn holds(&self, by: ConnectionId, machine: &MachineName) -> bool {
+    /// Whether `by` has control of `machine`.
+    pub(crate) fn holds(&self, by: Holder, machine: &MachineName) -> bool {
+        self.holder(machine) == Some(by)
+    }
+
+    /// Who has control of `machine`, if a person does.
+    pub(crate) fn holder(&self, machine: &MachineName) -> Option<Holder> {
         match self.control.get(machine) {
-            Some(Control::Person { holder, .. }) => *holder == by,
-            Some(Control::Agents) | None => false,
+            Some(Control::Person { holder, .. }) => Some(*holder),
+            Some(Control::Agents) | None => None,
         }
     }
 
@@ -474,6 +491,13 @@ impl Scheduler {
                 state: session.state,
             })
             .collect()
+    }
+
+    pub(crate) fn overview(&self) -> Overview {
+        Overview {
+            sessions: self.list(),
+            this_mac: self.holder(&MachineName::this_mac()),
+        }
     }
 
     fn act(&mut self, id: CallId, actions: &mut Vec<Action>) {

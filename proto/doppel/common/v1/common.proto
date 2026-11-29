@@ -44,6 +44,9 @@ enum Capability {
   reserved 14;
   // The agent checks AgentRequest.scope.
   CAPABILITY_APP_SCOPE = 15;
+  // The agent holds input while the person at this Mac has control
+  // (HoldInput, ReleaseInput, PersonHasControl).
+  CAPABILITY_HOLD_INPUT = 16;
 }
 
 // Screen coordinates in points, top-left origin, of the display being driven.
@@ -226,6 +229,7 @@ message Error {
     InvalidState invalid_state = 6;
     Internal internal = 7;
     OutOfScope out_of_scope = 8;
+    PersonHasControl person_has_control = 9;
   }
 }
 
@@ -237,6 +241,12 @@ message Timeout { uint32 after_ms = 1; }
 message Unsupported { string what = 1; }
 message InvalidState { string reason = 1; }
 message Internal { string message = 1; }
+// The person at this Mac has control: the agent didn't act, or stopped
+// part way when they took it.
+message PersonHasControl {
+  // Some of the input was sent before they took control.
+  bool partway = 1;
+}
 // A scoped request would have landed in an app outside its scope, and was
 // refused before it did anything.
 message OutOfScope {

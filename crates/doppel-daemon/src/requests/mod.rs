@@ -48,7 +48,7 @@ use crate::requests::forks::PlanError;
 use crate::requests::handle::Handle;
 use crate::requests::operations::{ForkStart, ForksError, TemporaryMachineError};
 use crate::scheduler::session::SessionState;
-use crate::scheduler::{Call, SessionId};
+use crate::scheduler::{Call, Holder, SessionId};
 use crate::scheduler::{Cancelled, Cleared, HandedBack, HeldUp};
 use crate::web::tokens::TokenFileError;
 use crate::web::{WebPort, WebSetting, WebStatus};
@@ -1260,7 +1260,11 @@ where
         link: &Link,
     ) -> Result<daemon::Done, Refusal> {
         self.scheduler
-            .take_control(link.connection(), &name, self.machines.clock().now())
+            .take_control(
+                Holder::Connection(link.connection()),
+                &name,
+                self.machines.clock().now(),
+            )
             .map_err(|error| Refusal::State(format!("{name}: {error}")))?;
         eprintln!("doppeld: {name}: a person took control");
         Ok(daemon::Done {})
@@ -1272,7 +1276,11 @@ where
         link: &Link,
     ) -> Result<daemon::Done, Refusal> {
         self.scheduler
-            .hand_back(link.connection(), &name, self.machines.clock().now())
+            .hand_back(
+                Holder::Connection(link.connection()),
+                &name,
+                self.machines.clock().now(),
+            )
             .map_err(|error| Refusal::State(format!("{name}: {error}")))?;
         eprintln!("doppeld: {name}: handed back to the agents");
         Ok(daemon::Done {})
@@ -1284,7 +1292,10 @@ where
         request: daemon::SendHostInput,
         link: &Link,
     ) -> Result<daemon::Done, Refusal> {
-        if !self.scheduler.holds(link.connection(), &name) {
+        if !self
+            .scheduler
+            .holds(Holder::Connection(link.connection()), &name)
+        {
             return Err(Refusal::State(format!(
                 "{name}: take control of it before sending input"
             )));

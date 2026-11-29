@@ -1,7 +1,8 @@
 //! Doppel.app's menu bar (see `docs/host-mode.md`): the shell's
 //! [`Person`]. A status item whose icon says what sessions drive, a menu
-//! that lists them with Pause and Resume, and the consent question in a
-//! panel that only a person's own mouse and keyboard can answer.
+//! that lists them with Pause and Resume, the consent question in a panel
+//! that only a person's own mouse and keyboard can answer, and an event tap
+//! through which touching the Mac takes control (Hand Back gives it back).
 //!
 //! AppKit runs on the process's main thread ([`MenuBar::run`]); the daemon
 //! reaches it from its threads through [`OnMainThread`], which hops each
@@ -9,16 +10,19 @@
 
 #![expect(
     unsafe_code,
-    reason = "AppKit's bindings: defining a panel subclass and a target, and setting targets and actions"
+    reason = "AppKit's bindings: defining a panel subclass and a target, setting targets and actions, and an event tap's callback"
 )]
 
 mod panel;
+mod touch;
 
 use std::cell::RefCell;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 
 use dispatch2::DispatchQueue;
-use doppel_daemon::person::{Answer, Icon, Menu, MenuAction, MenuActions, Person, Question, Run};
+use doppel_daemon::person::{
+    Answer, Icon, Menu, Person, PersonAction, PersonActions, Question, Run, ThisMacControl,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -30,6 +34,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSInteger, NSPoint, NSString};
 
 use panel::QuestionPanel;
+use touch::{Settle, Tap};
 
 /// Doppel.app's menu bar, on the main thread.
 #[derive(Debug)]
@@ -41,7 +46,7 @@ impl MenuBar {
     /// Puts Doppel in the menu bar, if this process can reach the login
     /// session's window server; `None` without one (a daemon over SSH).
     /// What the person picks goes to `actions`.
-    pub(crate) fn start(actions: MenuActions) -> Option<(Self, OnMainThread)> {
+    pub(crate) fn start(actions: PersonActions) -> Option<(Self, OnMainThread)> {
         let mtm = MainThreadMarker::new()?;
         // Without a login session, AppKit has no window server to talk to.
         objc2_core_graphics::CGSessionCopyCurrentDictionary()?;
@@ -54,9 +59,14 @@ impl MenuBar {
             actions,
             picks: Vec::new(),
             question: None,
+            tap: None,
+            asked_to_watch: false,
+            touch_takes_control: false,
+            settle: Settle::Settled,
         };
         shown.draw(&Menu {
             icon: Icon::Idle,
+            this_mac: ThisMacControl::Agents,
             sessions: Vec::new(),
         });
         SHOWN.with(|cell| *cell.borrow_mut() = Some(shown));
@@ -79,11 +89,20 @@ thread_local! {
 struct Shown {
     item: Retained<NSStatusItem>,
     target: Retained<Target>,
-    actions: MenuActions,
+    actions: PersonActions,
     /// What each menu item's tag picks.
-    picks: Vec<MenuAction>,
+    picks: Vec<PersonAction>,
     /// The question showing, and where its answer goes.
     question: Option<(Retained<QuestionPanel>, SyncSender<Answer>)>,
+    /// Watching the person's input, once a session drove this Mac and they
+    /// allowed Input Monitoring.
+    tap: Option<Tap>,
+    /// Whether Input Monitoring was asked for.
+    asked_to_watch: bool,
+    /// Whether touching the Mac takes control now, as the menu last shown
+    /// says; off once a touch took it, until the daemon says again.
+    touch_takes_control: bool,
+    settle: Settle,
 }
 
 impl Shown {
@@ -99,6 +118,7 @@ impl Shown {
                 Icon::Vms => ("square.on.square.fill", None),
                 Icon::ThisMac => ("desktopcomputer", Some(NSColor::systemRedColor())),
                 Icon::Paused => ("pause.circle.fill", Some(NSColor::systemOrangeColor())),
+                Icon::Hand => ("hand.raised.fill", Some(NSColor::systemBlueColor())),
             };
             let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                 &NSString::from_str(symbol),
@@ -111,7 +131,7 @@ impl Shown {
     }
 
     /// The menu for `menu`; each pickable item's tag indexes `picks`, set
-    /// alongside by [`Self::show`].
+    /// alongside by [`Self::show`] in the same order.
     fn menu(&self, menu: &Menu) -> Retained<NSMenu> {
         let mtm = self.mtm();
         let list = NSMenu::new(mtm);
@@ -121,10 +141,18 @@ impl Shown {
             item.setEnabled(false);
             list.addItem(&item);
         };
+        let mut tags = 0..;
+        match menu.this_mac {
+            ThisMacControl::Person => {
+                list.addItem(&self.item_titled("Hand Back", tags.next()));
+                list.addItem(&NSMenuItem::separatorItem(mtm));
+            }
+            ThisMacControl::Agents => {}
+        }
         if menu.sessions.is_empty() {
             label("No sessions");
         }
-        for (tag, session) in (0..).zip(&menu.sessions) {
+        for (tag, session) in tags.zip(&menu.sessions) {
             let machines: Vec<String> = session.machines.iter().map(ToString::to_string).collect();
             label(&format!("{} · {}", session.client, machines.join(", ")));
             if let Some(running) = &session.running {
@@ -163,23 +191,48 @@ impl Shown {
     }
 
     fn show(&mut self, menu: &Menu) {
-        self.picks = menu
-            .sessions
-            .iter()
-            .map(|session| match session.state {
-                Run::Going => MenuAction::Pause(session.id),
-                Run::Paused => MenuAction::Resume(session.id),
-            })
+        let hand_back = match menu.this_mac {
+            ThisMacControl::Person => Some(PersonAction::HandBack),
+            ThisMacControl::Agents => None,
+        };
+        self.picks = hand_back
+            .into_iter()
+            .chain(menu.sessions.iter().map(|session| match session.state {
+                Run::Going => PersonAction::Pause(session.id),
+                Run::Paused => PersonAction::Resume(session.id),
+            }))
             .collect();
+        self.touch_takes_control = menu.icon.touch_takes_control();
+        if self.touch_takes_control && self.tap.is_none() {
+            self.tap = Tap::start(&mut self.asked_to_watch);
+        }
         self.draw(menu);
     }
 
-    fn picked(&self, tag: NSInteger) {
+    fn picked(&mut self, tag: NSInteger) {
         let pick = usize::try_from(tag)
             .ok()
-            .and_then(|tag| self.picks.get(tag));
+            .and_then(|tag| self.picks.get(tag))
+            .copied();
         if let Some(action) = pick {
-            self.actions.send(*action);
+            if action == PersonAction::HandBack {
+                self.settle = Settle::from_now();
+            }
+            self.actions.send(action);
+        }
+    }
+
+    /// The person touched the Mac at `at` (the event's time).
+    fn touched(&mut self, at: u64) {
+        // A question showing is answered by touching: it takes nothing.
+        if !self.touch_takes_control || self.question.is_some() {
+            return;
+        }
+        let (taken, settle) = self.settle.touched(at);
+        self.settle = settle;
+        if taken {
+            self.touch_takes_control = false;
+            self.actions.send(PersonAction::TakeControl);
         }
     }
 
@@ -210,13 +263,13 @@ define_class!(
     struct Target;
 
     impl Target {
-        /// A session's Pause or Resume.
+        /// Hand Back, or a session's Pause or Resume.
         // SAFETY: an action method's signature.
         #[unsafe(method(picked:))]
         fn picked(&self, item: &NSMenuItem) {
             let tag = item.tag();
             SHOWN.with(|cell| {
-                if let Some(shown) = cell.borrow().as_ref() {
+                if let Some(shown) = cell.borrow_mut().as_mut() {
                     shown.picked(tag);
                 }
             });

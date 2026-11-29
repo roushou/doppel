@@ -779,6 +779,9 @@ pub enum RemoteError {
     /// A scoped request would have landed in this app, outside its scope.
     #[error("{} isn't among the apps this request may touch", .0.name)]
     OutOfScope(RunningApp),
+    /// The person at this Mac has control.
+    #[error("{0}")]
+    PersonHasControl(Interrupted),
     #[error("unrecognized error from a newer peer")]
     Unrecognized,
 }
@@ -793,7 +796,9 @@ impl Failure for RemoteError {
             | Self::StaleReference { .. }
             | Self::Unsupported(_)
             | Self::InvalidState(_)
-            | Self::OutOfScope(_) => Certainty::NotDone,
+            | Self::OutOfScope(_)
+            | Self::PersonHasControl(Interrupted::Before) => Certainty::NotDone,
+            Self::PersonHasControl(Interrupted::Partway) => Certainty::MaybeDone,
             Self::Timeout { .. } | Self::Internal(_) | Self::Unrecognized => Certainty::MaybeDone,
         }
     }
@@ -825,9 +830,23 @@ impl From<common::Error> for RemoteError {
                 bundle_id: BundleId::new(e.bundle_id),
                 name: e.name,
             }),
+            Some(Kind::PersonHasControl(e)) => Self::PersonHasControl(if e.partway {
+                Interrupted::Partway
+            } else {
+                Interrupted::Before
+            }),
             None => Self::Unrecognized,
         }
     }
+}
+
+/// When the person at this Mac took control from a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Interrupted {
+    #[error("the person at this Mac has control; nothing was done")]
+    Before,
+    #[error("the person at this Mac took control part way; some of the input was sent")]
+    Partway,
 }
 
 #[cfg(test)]
@@ -849,6 +868,19 @@ mod tests {
             RemoteError::from(missing(99)),
             RemoteError::PermissionMissing(Permission::Unrecognized(99))
         );
+    }
+
+    #[test]
+    fn a_request_the_person_interrupted_part_way_may_have_acted() {
+        let taken = |partway| {
+            RemoteError::from(common::Error {
+                kind: Some(common::error::Kind::PersonHasControl(
+                    common::PersonHasControl { partway },
+                )),
+            })
+        };
+        assert_eq!(taken(false).certainty(), Certainty::NotDone);
+        assert_eq!(taken(true).certainty(), Certainty::MaybeDone);
     }
 
     #[test]

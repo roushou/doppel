@@ -173,22 +173,19 @@ the person. On this Mac it gains one request, to hold input (below).
 
 ### The app and its process
 
-Built: `doppel daemon run` started in a login session shows the menu-bar
-item and asks there; started without one (over SSH alone) it has
-`NoPerson`, who answers nothing, so nothing on this Mac is allowed. The
-bundle and starting at login come with step 4, which first needs the
-stable identity:
+`doppel daemon run` started in a login session shows the menu-bar item and
+asks there; started without one (over SSH alone) it has `NoPerson`, who
+answers nothing, so nothing on this Mac is allowed.
 
 - **Bundle:** `Doppel.app` holds the signed `doppel` binary
   (`Contents/MacOS/doppel`); the CLI on the `PATH` is a link to it, so there
   is still one binary to sign and ship. The bundle gives macOS a stable
   identity for its permission grants (Input Monitoring, below), which a bare
   binary loses on every upgrade.
-- **Always running:** the LaunchAgent (`dev.doppel.doppeld`) keeps its
-  socket and adds `RunAtLoad` and `KeepAlive`, limited to the login (Aqua)
-  session: the daemon starts at login and is restarted if it stops,
-  including when it stops for an upgrade. Without a login session (over
-  SSH alone) it still starts on the first connection, with no menu-bar item.
+- **Always running:** the LaunchAgent (`dev.doppel.doppeld`, in the login
+  session's launchd domain) keeps its socket and adds `RunAtLoad` and
+  `KeepAlive`: the daemon starts at login and again whenever it stops,
+  including when it stops for an upgrade or `doppel daemon stop`.
 - **Main thread:** AppKit runs on the process's main thread; serving runs
   on threads of its own, as now. The menu-bar code is a port the daemon
   declares (`Person`) and the shell implements, so the daemon's logic
@@ -204,11 +201,11 @@ The item is the indicator. It shows by its icon, not by text:
 | two squares, filled     | sessions drive VMs only                  |
 | a desktop computer, red | a session drives this Mac                |
 | a pause sign, orange    | every session driving this Mac is paused |
-| a raised hand (step 4)  | the person at this Mac has control       |
+| a raised hand, blue     | the person at this Mac has control       |
 
 Its menu lists the open sessions: each one's client, its machines and the
 call it is running. Each session has Pause or Resume. While the person has
-control (step 4), the menu's first item is Hand Back. This is the same control the consoles
+control, the menu's first item is Hand Back. This is the same control the consoles
 have, for VMs and this Mac alike.
 
 ### Consent questions
@@ -230,12 +227,15 @@ Three layers keep an agent from answering for the person:
 
 ### Taking control
 
-- **Touching the Mac takes control.** While a session drives this Mac,
-  Doppel.app watches input with a listen-only event tap (it needs Input
-  Monitoring, asked for when host mode is enabled). An event from the
-  hardware (source process 0) that isn't an answer to its own panel or menu
-  takes control: the scheduler's control of `this-mac` goes to the person,
-  the same state a console's Take Control sets, and the agents' calls wait.
+- **Touching the Mac takes control.** While a session drives this Mac and
+  isn't paused, Doppel.app watches input with a listen-only event tap (it
+  needs Input Monitoring, asked for the first time a session drives this
+  Mac). An event from the hardware (source process 0) takes control,
+  unless a consent question shows: the scheduler's control of `this-mac`
+  goes to the person, the same state a console's Take Control sets, and
+  the agents' calls wait. After Hand Back, touches take control again only
+  once the person left the Mac alone for a second, so moving the mouse
+  away from the menu doesn't take it straight back.
 - **The agent stops at once.** Taking control also sends the agent
   `HoldInput`. Until it is released, the agent refuses input and element
   actions with `PersonHasControl`, and typing already under way stops at
@@ -301,7 +301,7 @@ land on one branch, `host-mode`.
    daemon's process; the agent no longer asks. Done when: a session on
    this Mac is asked in the daemon's panel, the icon shows it driving, and
    Pause from the menu holds its next call, for a session on a VM as well.
-4. **Taking control.** `Doppel.app` and its LaunchAgent at login, for a
+4. **Taking control (built).** `Doppel.app` and its LaunchAgent at login, for a
    stable Input Monitoring grant; the event tap, `Holder::ThisMacPerson`,
    `HoldInput`, and consent and control in traces. Done when: moving the
    mouse during a session holds its calls and stops typing under way, Hand

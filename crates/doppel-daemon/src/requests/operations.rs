@@ -40,7 +40,7 @@ use doppel_protocol::convert::RemoteError;
 use doppel_protocol::transport::Cancel;
 
 use crate::Daemon;
-use crate::call_events::CallEvent;
+use crate::call_events::{CallEvent, Traced};
 use crate::consent::{Answer, Class, Decision};
 use crate::person::Question;
 use crate::requests::forks::{ForkPlan, MacError, PlanError};
@@ -218,8 +218,26 @@ where
             action: class.described(&app.name),
             timeout: CONSENT_TIMEOUT,
         };
+        let asked = self.machines.clock().now();
         let answer = self.person.ask(&question);
         self.scheduler.answer(session, class, id.clone(), answer);
+        if let Some(recordings) = self.scheduler.recordings(session) {
+            let (line, outcome) = match answer {
+                Answer::AllowForSession => {
+                    (format!("allowed it to {}", question.action), Traced::Done)
+                }
+                Answer::Deny => (
+                    format!("denied it to {}", question.action),
+                    Traced::Refused("the person denied it".into()),
+                ),
+                Answer::Unanswered => (
+                    format!("didn't answer whether it may {}", question.action),
+                    Traced::TimedOut(None),
+                ),
+            };
+            let settled = self.machines.clock().now();
+            recordings.answered(&this_mac, (asked, settled), &line, outcome);
+        }
         match answer {
             Answer::AllowForSession => Ok(()),
             Answer::Deny => Err(CallError::NotAllowed {
@@ -838,6 +856,7 @@ where
                 | RemoteError::StaleReference { .. }
                 | RemoteError::Unsupported(_)
                 | RemoteError::OutOfScope(_)
+                | RemoteError::PersonHasControl(_)
                 | RemoteError::Unrecognized,
             )
             | AgentError::CannotObserve

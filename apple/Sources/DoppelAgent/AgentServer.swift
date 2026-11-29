@@ -64,9 +64,11 @@ public final class AgentServer: Sendable {
         }
     }
 
-    /// Serves connections; those that subscribe get `events`' pushes. Call
-    /// it once; it stops when the server is released.
-    public func serve(hello: Doppel_Common_V1_Hello, events: EventHub, handler: @escaping Handler) {
+    /// Serves connections; those that subscribe get `events`' pushes, and
+    /// HoldInput and ReleaseInput set `gate` on the connection's own thread,
+    /// at once, while the handler may be busy typing. Call it once; it
+    /// stops when the server is released.
+    public func serve(hello: Doppel_Common_V1_Hello, events: EventHub, gate: ControlGate = ControlGate(), handler: @escaping Handler) {
         let socket = self.socket
         let listener = self.listener
         let wake = self.wake.read
@@ -81,7 +83,7 @@ public final class AgentServer: Sendable {
                 let fd = accept(socket, nil, nil)
                 if fd < 0 { if errno == EINTR || errno == ECONNABORTED || errno == EWOULDBLOCK { continue }; return }
                 guard listener.admits(fd) else { close(fd); continue }
-                Thread { AgentConnection(fd: fd, events: events).run(hello: hello, handler: handler) }.start()
+                Thread { AgentConnection(fd: fd, events: events, gate: gate).run(hello: hello, handler: handler) }.start()
             }
         }.start()
     }
@@ -90,6 +92,7 @@ public final class AgentServer: Sendable {
 final class AgentConnection: @unchecked Sendable {
     private let fd: Int32
     private let events: EventHub
+    private let gate: ControlGate
     private var decoder = FrameDecoder<Doppel_Agent_V1_AgentFrame>()
     /// Replies and pushed events share the socket: one writer at a time,
     /// and none once the connection has closed it (its number may be reused).
@@ -101,9 +104,10 @@ final class AgentConnection: @unchecked Sendable {
     /// costs at most this many frames a second.
     static let eventsPerSecond = 20.0
 
-    init(fd: Int32, events: EventHub) {
+    init(fd: Int32, events: EventHub, gate: ControlGate) {
         self.fd = fd
         self.events = events
+        self.gate = gate
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
     }
@@ -132,11 +136,22 @@ final class AgentConnection: @unchecked Sendable {
                 guard peer.protocolVersion == WireVersion.agent else { return }
                 greeted = true
             case .request(let request) where greeted:
-                if case .subscribe = request.operation {
-                    subscribe()
-                    guard send(.with { $0.response.id = request.id; $0.response.done = .init() }) else { return }
+                // A connection's own business, or the person's, answered
+                // here rather than behind whatever the handler runs.
+                switch request.operation {
+                case .subscribe: subscribe()
+                case .holdInput: gate.set(.person)
+                case .releaseInput: gate.set(.agents)
+                default:
+                    let outcome = Self.await(watching: fd) { await handler(request) }
+                    guard send(.with {
+                        $0.response.id = request.id
+                        $0.response.outcome = outcome
+                    }) else { return }
                     continue
                 }
+                guard send(.with { $0.response.id = request.id; $0.response.done = .init() }) else { return }
+                continue
                 let outcome = Self.await(watching: fd) { await handler(request) }
                 guard send(.with {
                     $0.response.id = request.id

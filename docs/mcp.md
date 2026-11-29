@@ -73,6 +73,13 @@ Accessibility and Screen Recording when macOS asks.
 - A recorded session traces this Mac's calls, with no video.
 - The menu-bar item shows whether a session drives this Mac, and its menu
   pauses and resumes each session. A paused session's next call waits.
+- Touching the Mac (mouse or keyboard) while a session drives it takes
+  control: calls on `this-mac` wait, and typing under way stops at the
+  next character, refused with an error that says whether some of it was
+  sent. Hand Back in the menu lets them go on; the next result of each
+  session that used this Mac notes that a person had control. It needs
+  Input Monitoring for Doppel, asked for the first time a session drives
+  this Mac.
 
 Consent here guards against an agent's mistakes, not a hostile agent: for
 that, use a VM. [host-mode.md](host-mode.md) has the design and what comes

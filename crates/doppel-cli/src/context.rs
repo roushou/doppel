@@ -22,20 +22,37 @@ pub(crate) type HostMachines = Machines<SystemClock, LocalFilesystem>;
 
 /// Where this `doppel` is installed: the folder of the file it runs from,
 /// symlinks followed, so a link on the `PATH` (as Homebrew makes) still
-/// finds what ships beside it.
+/// finds what ships beside it; the folder holding Doppel.app when it runs
+/// from inside it.
 #[derive(Debug, Clone)]
 pub(crate) struct InstallDir(PathBuf);
 
 impl InstallDir {
     pub(crate) fn current() -> Result<Self> {
-        let exe = std::env::current_exe()?;
-        let real = exe
-            .canonicalize()
-            .with_context(|| format!("resolving {}", exe.display()))?;
+        let real = Self::program()?;
         let dir = real
             .parent()
             .with_context(|| format!("{} has no folder", real.display()))?;
-        Ok(Self(dir.to_path_buf()))
+        Ok(Self(Self::shipped_beside(dir).to_path_buf()))
+    }
+
+    /// The running `doppel`, through any link to it: the one inside
+    /// Doppel.app, once built as one.
+    pub(crate) fn program() -> Result<PathBuf> {
+        let exe = std::env::current_exe()?;
+        exe.canonicalize()
+            .with_context(|| format!("resolving {}", exe.display()))
+    }
+
+    /// Where what ships with `doppel` is, for the folder it runs from:
+    /// beside the app when it runs inside one (`Doppel.app/Contents/MacOS`).
+    fn shipped_beside(dir: &Path) -> &Path {
+        let app = dir
+            .ends_with("Contents/MacOS")
+            .then(|| dir.parent().and_then(Path::parent))
+            .flatten()
+            .filter(|app| app.extension().is_some_and(|extension| extension == "app"));
+        app.and_then(Path::parent).unwrap_or(dir)
     }
 
     /// The VMM that runs each machine.
@@ -164,8 +181,9 @@ impl Context {
         // outlives an upgrade that moves the file behind the link. Likewise
         // the VMM is named only when given: otherwise each run finds the one
         // installed beside it.
+        // The binary inside Doppel.app, whose identity holds its grants.
         let mut program = vec![
-            std::env::current_exe()?.into_os_string(),
+            InstallDir::program()?.into_os_string(),
             "--home".into(),
             home.clone().into_os_string(),
             "--runtime-dir".into(),
@@ -187,5 +205,26 @@ impl Context {
             &user_home,
             nix::unistd::getuid().as_raw(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_ships_with_doppel_is_beside_its_app() {
+        assert_eq!(
+            InstallDir::shipped_beside(Path::new("/opt/doppel/Doppel.app/Contents/MacOS")),
+            Path::new("/opt/doppel")
+        );
+        assert_eq!(
+            InstallDir::shipped_beside(Path::new("/opt/doppel")),
+            Path::new("/opt/doppel")
+        );
+        assert_eq!(
+            InstallDir::shipped_beside(Path::new("/opt/Other/Contents/MacOS")),
+            Path::new("/opt/Other/Contents/MacOS")
+        );
     }
 }

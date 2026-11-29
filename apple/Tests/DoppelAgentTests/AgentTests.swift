@@ -391,7 +391,7 @@ private final class Host {
         fd = fds[0]
         let agentSide = fds[1]
         Thread.detachNewThread {
-            AgentConnection(fd: agentSide, events: events).run(
+            AgentConnection(fd: agentSide, events: events, gate: ControlGate()).run(
                 hello: .with { $0.protocolVersion = WireVersion.agent },
                 handler: { _ in .done(.init()) }
             )
@@ -452,4 +452,29 @@ private final class Host {
     #expect(error.invalidArgument.field == "color")
     // Hiding with none shown is fine.
     guard case .done = await agent.handle(.hideProbe(.init())) else { Issue.record("hide failed"); return }
+}
+
+@Test func onceThePersonHasControlInputIsRefusedSayingHowFarItGot() {
+    let gate = ControlGate()
+    #expect(throws: Never.self) { try gate.check() }
+    #expect(gate.set(.person))
+    #expect(!gate.set(.person))
+    for partway in [false, true] {
+        do { try gate.check(partway: partway); Issue.record("expected a refusal") } catch let error as AgentError {
+            #expect(error.wire.personHasControl.partway == partway)
+        } catch { Issue.record("unexpected \(error)") }
+    }
+    #expect(gate.set(.agents))
+    #expect(throws: Never.self) { try gate.check() }
+}
+
+@Test @MainActor func aHeldAgentRefusesInputBeforeSendingAny() async {
+    let gate = ControlGate()
+    let agent = Agent(gate: gate)
+    guard case .done = await agent.handle(.holdInput(.init())) else { Issue.record("hold failed"); return }
+    let typed = await agent.handle(.input(.with { $0.typeText = .with { $0.text = "hi" } }))
+    guard case .error(let error) = typed else { Issue.record("expected a refusal, got \(typed)"); return }
+    #expect(error.personHasControl.partway == false)
+    guard case .done = await agent.handle(.releaseInput(.init())) else { Issue.record("release failed"); return }
+    #expect(gate.current == .agents)
 }

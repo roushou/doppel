@@ -66,21 +66,27 @@ CLI · doppel mcp (stdio relay) · desktop console · web console   local or rem
 
 ### Process model
 
-- One daemon per user, started by launchd as a LaunchAgent with socket
-  activation: the first client to connect starts it. `doppel daemon
-  install` sets it up once; `status`, `stop`, `logs` and `uninstall` manage
-  it, and `doppel daemon run` runs it in the foreground.
+- One daemon per user, kept running by launchd as a LaunchAgent: it
+  starts at login, holds its socket, and starts again whenever it stops
+  (`doppel daemon stop` restarts it). `doppel daemon install` sets it up
+  once; `status`, `stop`, `logs` and `uninstall` manage it, and `doppel
+  daemon run` runs it in the foreground.
+- The binary lives in `Doppel.app` (`Contents/MacOS/doppel`); `doppel` on
+  the `PATH` links to it, and the VMM and the agent ship beside the app.
+  The app gives the daemon a stable identity for its Input Monitoring
+  grant.
 - In a login session it is also in the menu bar: AppKit has the process's
   main thread, and serving runs beside it. The item shows what sessions
-  drive, its menu pauses and resumes them, and the daemon asks the person
-  at this Mac its consent questions there (the `Person` port, implemented
+  drive, its menu pauses and resumes them, touching the Mac while a
+  session drives it takes control (Hand Back gives it back), and the
+  daemon asks the person at this Mac its consent questions there (the `Person` port, implemented
   by `doppel-cli`'s `menu_bar`; see [host-mode.md](host-mode.md)). Without
   a login session it has no one to ask, and allows nothing on this Mac.
 - It follows upgrades. Started by launchd, it looks at the file it was
   started from (Homebrew's `bin/doppel` link, say) whenever a client
   connects and every 5 s. Once that path leads to another file, or none,
   it stops as soon as no connection is open, without accepting the client
-  that woke it; launchd starts the new `doppel` for that client. A
+  that woke it; launchd starts the new `doppel` again. A
   connection open across the upgrade, such as an MCP session, keeps the old
   daemon until it closes. A rebuild in place counts too.
 - Its socket is `doppeld.socket` in the data root, mode 0600: the user's own

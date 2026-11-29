@@ -1,11 +1,11 @@
 //! The person at this Mac's screen, as the daemon reaches them (see
 //! `docs/host-mode.md`): the [`Person`] port shows them the [`Menu`] and
-//! asks them [`Question`]s, and what they pick in the menu comes back as
-//! [`MenuAction`]s. The shell implements the port with Doppel.app's menu
+//! asks them [`Question`]s, and what they do (pick in the menu, or touch
+//! the Mac while a session drives it) comes back as [`PersonAction`]s. The shell implements the port with Doppel.app's menu
 //! bar; without a login session there is [`NoPerson`], who answers nothing.
 //!
 //! [`Menu::of`] is pure: what the menu shows follows from the scheduler's
-//! sessions alone.
+//! overview alone.
 
 mod shell;
 
@@ -15,8 +15,8 @@ use std::time::Duration;
 use doppel_machine::machine::{MachineKind, MachineName};
 
 pub use crate::consent::Answer;
-use crate::scheduler::SessionView;
 use crate::scheduler::session::SessionState;
+use crate::scheduler::{Holder, Overview};
 pub use doppel_machine::activity::SessionId;
 
 /// The person at this Mac, behind Doppel.app's menu bar.
@@ -53,12 +53,24 @@ pub struct Question {
     pub timeout: Duration,
 }
 
-/// What Doppel.app's menu bar shows: an icon, and the open sessions.
+/// What Doppel.app's menu bar shows: an icon, who has this Mac, and the
+/// open sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Menu {
     pub icon: Icon,
+    pub this_mac: ThisMacControl,
     /// In the order they opened.
     pub sessions: Vec<MenuSession>,
+}
+
+/// Who has this Mac's control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThisMacControl {
+    /// The sessions, as granted.
+    Agents,
+    /// The person at it, who took it by touching it: the menu offers Hand
+    /// Back.
+    Person,
 }
 
 /// The menu bar's icon, from the most telling session state down.
@@ -72,6 +84,20 @@ pub enum Icon {
     ThisMac,
     /// Every session that drives this Mac is paused.
     Paused,
+    /// The person at this Mac has control.
+    Hand,
+}
+
+impl Icon {
+    /// Whether touching the Mac takes control: a session drives it, and
+    /// isn't paused.
+    #[must_use]
+    pub const fn touch_takes_control(self) -> bool {
+        match self {
+            Self::ThisMac => true,
+            Self::Idle | Self::Vms | Self::Paused | Self::Hand => false,
+        }
+    }
 }
 
 /// One open session, as the menu lists it.
@@ -94,9 +120,15 @@ pub enum Run {
 }
 
 impl Menu {
-    /// What the menu shows for the scheduler's open `sessions`.
-    pub(crate) fn of(sessions: &[SessionView]) -> Self {
-        let sessions: Vec<MenuSession> = sessions
+    /// What the menu shows for the scheduler's `overview`.
+    pub(crate) fn of(overview: &Overview) -> Self {
+        let this_mac = match overview.this_mac {
+            Some(Holder::ThisMacPerson) => ThisMacControl::Person,
+            // A console can't take this Mac; the sessions have it.
+            Some(Holder::Connection(_)) | None => ThisMacControl::Agents,
+        };
+        let sessions: Vec<MenuSession> = overview
+            .sessions
             .iter()
             .filter_map(|session| {
                 let state = match session.state {
@@ -123,7 +155,9 @@ impl Menu {
                 })
         };
         let mut driving = sessions.iter().filter(on_this_mac).peekable();
-        let icon = if driving.peek().is_none() {
+        let icon = if this_mac == ThisMacControl::Person {
+            Icon::Hand
+        } else if driving.peek().is_none() {
             if sessions.is_empty() {
                 Icon::Idle
             } else {
@@ -134,39 +168,46 @@ impl Menu {
         } else {
             Icon::ThisMac
         };
-        Self { icon, sessions }
+        Self {
+            icon,
+            this_mac,
+            sessions,
+        }
     }
 }
 
-/// What the person picked in the menu.
+/// What the person did: picked in the menu, or touched the Mac.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuAction {
+pub enum PersonAction {
     Pause(SessionId),
     Resume(SessionId),
+    /// Touched the Mac while a session drove it.
+    TakeControl,
+    HandBack,
 }
 
-/// Where the menu sends what the person picked: the shell's side of the
+/// Where the menu bar sends what the person did: the shell's side of the
 /// channel to the daemon.
 #[derive(Debug, Clone)]
-pub struct MenuActions(Sender<MenuAction>);
+pub struct PersonActions(Sender<PersonAction>);
 
-impl MenuActions {
+impl PersonActions {
     /// Sends `action` to the daemon; one sent after it stopped is dropped.
-    pub fn send(&self, action: MenuAction) {
+    pub fn send(&self, action: PersonAction) {
         let _ = self.0.send(action);
     }
 }
 
-/// The daemon's side of the channel from the menu.
+/// The daemon's side of the channel from the menu bar.
 #[derive(Debug)]
-pub struct MenuInbox(Receiver<MenuAction>);
+pub struct PersonInbox(Receiver<PersonAction>);
 
-impl MenuInbox {
-    /// A channel from the menu to the daemon.
+impl PersonInbox {
+    /// A channel from the menu bar to the daemon.
     #[must_use]
-    pub fn channel() -> (MenuActions, Self) {
+    pub fn channel() -> (PersonActions, Self) {
         let (sender, receiver) = mpsc::channel();
-        (MenuActions(sender), Self(receiver))
+        (PersonActions(sender), Self(receiver))
     }
 
     /// The next action, if one comes within `wait`.
@@ -182,15 +223,16 @@ impl MenuInbox {
 /// What the inbox had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Inbox {
-    Action(MenuAction),
+    Action(PersonAction),
     Nothing,
-    /// The menu is gone: nothing more will come.
+    /// The menu bar is gone: nothing more will come.
     Closed,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduler::SessionView;
     use crate::scheduler::session::SessionEnd;
 
     fn session(id: u64, machines: &[&str], state: SessionState) -> SessionView {
@@ -204,27 +246,45 @@ mod tests {
         }
     }
 
+    fn menu(sessions: &[SessionView]) -> Menu {
+        Menu::of(&Overview {
+            sessions: sessions.to_vec(),
+            this_mac: None,
+        })
+    }
+
     #[test]
     fn the_icon_says_what_drives_this_mac_and_ended_sessions_go() {
-        assert_eq!(Menu::of(&[]).icon, Icon::Idle);
+        assert_eq!(menu(&[]).icon, Icon::Idle);
         let vm = session(1, &["dev"], SessionState::Active);
-        assert_eq!(Menu::of(std::slice::from_ref(&vm)).icon, Icon::Vms);
+        assert_eq!(menu(std::slice::from_ref(&vm)).icon, Icon::Vms);
         let driving = session(2, &["dev", "this-mac"], SessionState::Active);
         let paused = session(3, &["this-mac"], SessionState::Paused);
-        assert_eq!(
-            Menu::of(&[vm.clone(), driving.clone(), paused.clone()]).icon,
-            Icon::ThisMac
-        );
-        assert_eq!(Menu::of(&[vm.clone(), paused.clone()]).icon, Icon::Paused);
+        let all = menu(&[vm.clone(), driving.clone(), paused.clone()]);
+        assert_eq!(all.icon, Icon::ThisMac);
+        assert!(all.icon.touch_takes_control());
+        assert_eq!(menu(&[vm.clone(), paused.clone()]).icon, Icon::Paused);
         let ended = session(
             4,
             &["this-mac"],
             SessionState::Ended(SessionEnd::Disconnected),
         );
-        let menu = Menu::of(&[vm, ended]);
+        let menu = menu(&[vm, ended]);
         assert_eq!(menu.icon, Icon::Vms);
         assert_eq!(menu.sessions.len(), 1);
         assert_eq!(menu.sessions[0].running.as_deref(), Some("click Save"));
+    }
+
+    #[test]
+    fn the_person_s_control_shows_a_hand_and_stops_touch_taking_it() {
+        let driving = session(1, &["this-mac"], SessionState::Active);
+        let menu = Menu::of(&Overview {
+            sessions: vec![driving],
+            this_mac: Some(Holder::ThisMacPerson),
+        });
+        assert_eq!(menu.icon, Icon::Hand);
+        assert_eq!(menu.this_mac, ThisMacControl::Person);
+        assert!(!menu.icon.touch_takes_control());
     }
 
     #[test]

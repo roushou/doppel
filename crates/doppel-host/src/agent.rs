@@ -279,6 +279,25 @@ impl<C: Clock> AgentClient<C> {
         self.expect_done(Operation::HideProbe(agent::HideProbe {}), by)
     }
 
+    /// The person at this Mac took control: the agent refuses input and
+    /// element actions, and stops typing under way, until
+    /// [`Self::release_input`]. It answers at once, even while it runs
+    /// another connection's request.
+    ///
+    /// # Errors
+    /// See [`AgentError`]; an agent without the capability refuses.
+    pub fn hold_input(&mut self, by: Deadline) -> Result<(), AgentError> {
+        self.expect_done(Operation::HoldInput(agent::HoldInput {}), by)
+    }
+
+    /// They handed back: input and actions go on.
+    ///
+    /// # Errors
+    /// See [`AgentError`].
+    pub fn release_input(&mut self, by: Deadline) -> Result<(), AgentError> {
+        self.expect_done(Operation::ReleaseInput(agent::ReleaseInput {}), by)
+    }
+
     fn expect_done(&mut self, operation: Operation, by: Deadline) -> Result<(), AgentError> {
         match self.call(operation, by)? {
             Outcome::Done(_) => Ok(()),

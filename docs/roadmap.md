@@ -124,8 +124,12 @@ on the `host-mode` branch.
   the agent no longer asks. Checked live: Allow in the daemon's panel, and Pause
   from the menu holding a session's call until Resume. On a crowded menu
   bar the item can land behind the notch or a collapsed group.
-- Next: step 4, taking control by touching the Mac, with `Doppel.app` and
-  its start at login.
+- Step 4 (taking control) is built: `Doppel.app` kept running from login,
+  touching the Mac takes control (the event tap, `Holder::ThisMacPerson`,
+  `HoldInput`), Hand Back in the menu, and consent answers and control in
+  the trace. Not yet checked live.
+- Next: step 5, `exec` and the file tools behind a whole-Mac grant, and
+  `find_text`.
 
 ### 6. Fleets
 

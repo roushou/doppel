@@ -89,20 +89,20 @@ fn calls_wait_while_a_person_has_the_machine_then_get_a_note() {
         scheduler.control(
             &dev(),
             ControlEvent::Take {
-                by: console,
+                by: Holder::Connection(console),
                 at: t0
             }
         ),
         Ok(Vec::new())
     );
-    assert!(scheduler.holds(console, &dev()));
-    assert!(!scheduler.holds(other_console, &dev()));
+    assert!(scheduler.holds(Holder::Connection(console), &dev()));
+    assert!(!scheduler.holds(Holder::Connection(other_console), &dev()));
     assert!(
         scheduler
             .control(
                 &dev(),
                 ControlEvent::Take {
-                    by: other_console,
+                    by: Holder::Connection(other_console),
                     at: t0
                 }
             )
@@ -129,7 +129,7 @@ fn calls_wait_while_a_person_has_the_machine_then_get_a_note() {
         scheduler.control(
             &dev(),
             ControlEvent::HandBack {
-                by: console,
+                by: Holder::Connection(console),
                 at: back
             }
         ),
@@ -161,12 +161,12 @@ fn calls_wait_while_a_person_has_the_machine_then_get_a_note() {
     let _ = scheduler.control(
         &dev(),
         ControlEvent::Take {
-            by: console,
+            by: Holder::Connection(console),
             at: t0,
         },
     );
     let _ = scheduler.left(console, t0);
-    assert!(!scheduler.holds(console, &dev()));
+    assert!(!scheduler.holds(Holder::Connection(console), &dev()));
 }
 
 #[test]
