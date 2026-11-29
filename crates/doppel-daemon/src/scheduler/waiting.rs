@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::scheduler::control::{ControlError, ControlEvent};
 use crate::scheduler::session::{SessionEnd, SessionEvent};
@@ -31,6 +31,8 @@ use doppel_host::machines::AgentConnection;
 #[derive(Debug, Default)]
 pub(crate) struct Waiting {
     state: Mutex<State>,
+    /// Notified on every change a session's view could show.
+    changed: Condvar,
 }
 
 #[derive(Debug, Default)]
@@ -39,6 +41,8 @@ struct State {
     /// The threads waiting for the scheduler's answer, by call.
     waiters: HashMap<CallId, Waiter>,
     recordings: HashMap<SessionId, Arc<Recordings>>,
+    /// Counts the changes [`Waiting::changes`] reports.
+    generation: u64,
 }
 
 /// A thread waiting for the scheduler's answer to an event.
@@ -137,23 +141,42 @@ impl Waiting {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Runs `change` under the lock, and tells whoever waits on
+    /// [`Self::changes`].
+    fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let mut state = self.state();
+        let made = change(&mut state);
+        state.generation = state.generation.wrapping_add(1);
+        self.changed.notify_all();
+        made
+    }
+
+    /// The sessions once something changed after `seen` (a generation this
+    /// returned before; 0 at first), or after `wait` with nothing changed.
+    /// With the generation they're as of.
+    pub(crate) fn changes(&self, seen: u64, wait: Duration) -> (u64, Vec<SessionView>) {
+        let (state, _timeout) = self
+            .changed
+            .wait_timeout_while(self.state(), wait, |state| state.generation == seen)
+            .unwrap_or_else(PoisonError::into_inner);
+        (state.generation, state.scheduler.list())
+    }
+
     /// Takes `step`, carrying out what follows.
     fn handle(&self, event: Event) {
-        let effects = {
-            let mut state = self.state();
+        let effects = self.change(|state| {
             let actions = state.scheduler.on(event);
             state.apply(actions)
-        };
+        });
         let _finished = effects.carry_out();
     }
 
     fn wait(&self, call: CallId, waiter: Waiter, event: Event) {
-        let effects = {
-            let mut state = self.state();
+        let effects = self.change(|state| {
             state.waiters.insert(call, waiter);
             let actions = state.scheduler.on(event);
             state.apply(actions)
-        };
+        });
         let _finished = effects.carry_out();
     }
 
@@ -194,7 +217,7 @@ impl Waiting {
     }
 
     pub(crate) fn open(&self, client: String) -> SessionId {
-        self.state().scheduler.open(client)
+        self.change(|state| state.scheduler.open(client))
     }
 
     /// Records session `id` from now on.
@@ -209,19 +232,19 @@ impl Waiting {
     /// Forgets a session that failed to open: it never ran a call, and
     /// records nothing.
     pub(crate) fn discard(&self, id: SessionId) {
-        let mut state = self.state();
-        state.scheduler.discard(id);
-        state.recordings.remove(&id);
+        self.change(|state| {
+            state.scheduler.discard(id);
+            state.recordings.remove(&id);
+        });
     }
 
     /// Ends session `id`, for `end`; its recordings are handed back to be
     /// completed.
     pub(crate) fn close(&self, id: SessionId, end: SessionEnd) -> Option<Arc<Recordings>> {
-        let effects = {
-            let mut state = self.state();
+        let effects = self.change(|state| {
             let actions = state.scheduler.close(id, end);
             state.apply(actions)
-        };
+        });
         effects.carry_out().pop()
     }
 
@@ -264,11 +287,10 @@ impl Waiting {
     }
 
     fn session_event(&self, id: u64, event: SessionEvent) -> Result<(), PauseError> {
-        let effects = {
-            let mut state = self.state();
+        let effects = self.change(|state| {
             let actions = state.scheduler.session(id, event)?;
-            state.apply(actions)
-        };
+            Ok::<_, PauseError>(state.apply(actions))
+        })?;
         let _finished = effects.carry_out();
         Ok(())
     }
@@ -297,22 +319,20 @@ impl Waiting {
         machine: &MachineName,
         event: ControlEvent<ConnectionId>,
     ) -> Result<(), ControlError<ConnectionId>> {
-        let effects = {
-            let mut state = self.state();
+        let effects = self.change(|state| {
             let actions = state.scheduler.control(machine, event)?;
-            state.apply(actions)
-        };
+            Ok::<_, ControlError<ConnectionId>>(state.apply(actions))
+        })?;
         let _finished = effects.carry_out();
         Ok(())
     }
 
     /// Connection `by` closed: the machines it controlled go back.
     pub(crate) fn left(&self, by: ConnectionId, at: Instant) {
-        let effects = {
-            let mut state = self.state();
+        let effects = self.change(|state| {
             let actions = state.scheduler.left(by, at);
             state.apply(actions)
-        };
+        });
         let _finished = effects.carry_out();
     }
 }
@@ -357,9 +377,7 @@ impl Call {
     /// The call is one of `session`'s, on `machine`.
     pub(crate) fn join(&self, session: SessionId, machine: Option<MachineName>, caption: String) {
         self.waiting
-            .state()
-            .scheduler
-            .join(self.id, session, machine, caption);
+            .change(|state| state.scheduler.join(self.id, session, machine, caption));
     }
 
     /// Waits until the call may act: its session isn't paused, and no

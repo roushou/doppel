@@ -53,8 +53,8 @@ runs on: `--machine this-mac`, or `machine: "this-mac"` on a call. Its agent
 is `Doppel Agent.app`, kept running in the login session; give it
 Accessibility and Screen Recording when macOS asks.
 
-- The person at the screen allows each app, the first time a session's
-  call reaches it: to see it (`screenshot`, `snapshot`, `wait_for` on
+- The person at the screen allows each app, in a panel from Doppel's
+  menu-bar item, the first time a session's call reaches it: to see it (`screenshot`, `snapshot`, `wait_for` on
   elements), or to see and use it (`act`, `click`, `type`, `key`). Allowed,
   the session may until it ends; denied, every later call there is refused
   without asking again, naming the app; unanswered after two minutes, the
@@ -71,6 +71,8 @@ Accessibility and Screen Recording when macOS asks.
 - `screenshot` goes through the agent by default here: this Mac has no
   host path.
 - A recorded session traces this Mac's calls, with no video.
+- The menu-bar item shows whether a session drives this Mac, and its menu
+  pauses and resumes each session. A paused session's next call waits.
 
 Consent here guards against an agent's mistakes, not a hostile agent: for
 that, use a VM. [host-mode.md](host-mode.md) has the design and what comes

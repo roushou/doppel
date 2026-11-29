@@ -13,11 +13,10 @@ typealias Outcome = Doppel_Agent_V1_AgentResponse.OneOf_Outcome
 public final class Agent {
     private let ax = AxSnapshotter()
     private let probe = ScreenProbe()
-    private let consent = ConsentPanel()
 
     public init() {}
 
-    public static let capabilities: [Doppel_Common_V1_Capability] = [.screenshot, .input, .axSnapshot, .axObserve, .axAction, .exec, .files, .events, .screenProbe, .consent, .appScope]
+    public static let capabilities: [Doppel_Common_V1_Capability] = [.screenshot, .input, .axSnapshot, .axObserve, .axAction, .exec, .files, .events, .screenProbe, .appScope]
 
     public func handle(_ agentRequest: Doppel_Agent_V1_AgentRequest) async -> Doppel_Agent_V1_AgentResponse.OneOf_Outcome {
         let scope = AppScope.of(agentRequest)
@@ -52,9 +51,6 @@ public final class Agent {
             case .hideProbe:
                 probe.hide()
                 return .done(.init())
-            case .askConsent(let request):
-                let answer = try await consent.ask(request)
-                return .consentAnswer(.with { $0.consent = answer })
             case .subscribe:
                 // A connection's own business: AgentConnection answers it.
                 return .error(.with { $0.invalidState.reason = "subscribe belongs to a connection" })

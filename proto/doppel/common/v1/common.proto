@@ -40,8 +40,8 @@ enum Capability {
   CAPABILITY_AX_OBSERVE = 12;
   // The agent draws a screen probe (ShowProbe, HideProbe).
   CAPABILITY_SCREEN_PROBE = 13;
-  // The agent asks the person at the screen for consent (AskConsent).
-  CAPABILITY_CONSENT = 14;
+  // 14 was CAPABILITY_CONSENT: the person is asked by Doppel.app now.
+  reserved 14;
   // The agent checks AgentRequest.scope.
   CAPABILITY_APP_SCOPE = 15;
 }

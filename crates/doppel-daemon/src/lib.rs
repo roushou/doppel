@@ -8,6 +8,7 @@
 mod activity;
 mod call_events;
 mod consent;
+pub mod person;
 mod recording;
 mod requests;
 mod scheduler;
@@ -123,6 +124,10 @@ pub struct Daemon<C, F> {
     web: web::Web,
     /// Whether it serves or is stopping, and the connections it has open.
     serving: serving::Serving,
+    /// The person at this Mac's screen: Doppel.app's menu bar, or no one.
+    person: Box<dyn person::Person>,
+    /// What the person picks in the menu, taken while the daemon serves.
+    menu: Mutex<Option<person::MenuInbox>>,
 }
 
 impl<C: WallClock, F: Filesystem> Daemon<C, F> {
@@ -139,7 +144,18 @@ impl<C: WallClock, F: Filesystem> Daemon<C, F> {
             tokens,
             web,
             serving: serving::Serving::default(),
+            person: Box::new(person::NoPerson),
+            menu: Mutex::new(None),
         }
+    }
+
+    /// The person at this Mac's screen, shown the menu and asked questions
+    /// from now on; what they pick in the menu arrives in `menu`.
+    #[must_use]
+    pub fn with_person(mut self, person: Box<dyn person::Person>, menu: person::MenuInbox) -> Self {
+        self.person = person;
+        self.menu = Mutex::new(Some(menu));
+        self
     }
 
     /// Stops [`Self::serve`] from any thread, such as one that waits for
@@ -245,6 +261,16 @@ where
             scope.spawn(|| self.web.supervise(self));
             // Those a daemon before this one made and didn't remove.
             scope.spawn(|| self.remove_leftover_temporary_machines());
+            // The person at this Mac: the menu they see, and what they pick.
+            scope.spawn(|| self.show_menu());
+            let menu = self
+                .menu
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(menu) = menu {
+                scope.spawn(move || self.take_menu_actions(&menu));
+            }
             let accepted = if self.serving.wake_with(wake) {
                 self.accept(listener, &woken, replaced, scope)
             } else {

@@ -1,11 +1,10 @@
 # Host mode (design)
 
 How an agent drives the user's own Mac with the same tools it uses on a VM.
-Steps 1 and 2 below are built: an MCP session can see and use this Mac's
-apps, each app once the person allows it. Their consent question is still
-drawn by the agent; the design below moves everything the person sees and
-touches into Doppel.app, the daemon in the menu bar. The rest is a
-proposal. What is built is described in [doppeld.md](doppeld.md) and
+Steps 1 to 3 below are built: an MCP session can see and use this Mac's
+apps, each app once the person allows it in the daemon's own panel, and the
+daemon shows its sessions in the menu bar, where they can be paused. The
+rest is a proposal. What is built is described in [doppeld.md](doppeld.md) and
 [mcp.md](mcp.md) too; this file keeps the whole design until the steps are
 done.
 
@@ -174,6 +173,12 @@ the person. On this Mac it gains one request, to hold input (below).
 
 ### The app and its process
 
+Built: `doppel daemon run` started in a login session shows the menu-bar
+item and asks there; started without one (over SSH alone) it has
+`NoPerson`, who answers nothing, so nothing on this Mac is allowed. The
+bundle and starting at login come with step 4, which first needs the
+stable identity:
+
 - **Bundle:** `Doppel.app` holds the signed `doppel` binary
   (`Contents/MacOS/doppel`); the CLI on the `PATH` is a link to it, so there
   is still one binary to sign and ship. The bundle gives macOS a stable
@@ -193,18 +198,17 @@ the person. On this Mac it gains one request, to hold input (below).
 
 The item is the indicator. It shows by its icon, not by text:
 
-| Icon           | When                                     |
-| -------------- | ---------------------------------------- |
-| outline        | no session is open                       |
-| filled         | sessions drive VMs only                  |
-| filled, accent | a session drives this Mac                |
-| hand           | the person at this Mac has control       |
-| paused         | every session driving this Mac is paused |
+| Icon                    | When                                     |
+| ----------------------- | ---------------------------------------- |
+| two squares, outlined   | no session is open                       |
+| two squares, filled     | sessions drive VMs only                  |
+| a desktop computer, red | a session drives this Mac                |
+| a pause sign, orange    | every session driving this Mac is paused |
+| a raised hand (step 4)  | the person at this Mac has control       |
 
 Its menu lists the open sessions: each one's client, its machines and the
-call it is running. Each session has Pause or Resume; a session driving
-this Mac also has Stop, which ends it. While the person has control, the
-menu's first item is Hand Back. This is the same control the consoles
+call it is running. Each session has Pause or Resume. While the person has
+control (step 4), the menu's first item is Hand Back. This is the same control the consoles
 have, for VMs and this Mac alike.
 
 ### Consent questions
@@ -271,16 +275,17 @@ took, and remote consoles show the timeline without a live screen.
 | Action classes, grants, `Grants::decide`             | `doppel-daemon::consent`, a pure module with its source test; each session's grants in the scheduler |
 | Who holds control (`Holder`)                         | `doppel-daemon::scheduler::control`                                                                  |
 | The `Person` port: ask, show state, report touches   | declared in `doppel-daemon`; a fake in its tests                                                     |
-| Menu-bar item, consent panel, event tap              | `doppel-menubar` (new crate, AppKit through `objc2`), implementing `Person`                          |
+| Menu-bar item, consent panel, event tap              | `doppel-cli::menu_bar` (AppKit through `objc2`), implementing `Person`                               |
 | Wiring the daemon to the menu bar on the main thread | `doppel-cli` (`doppel daemon run`), the composition root                                             |
 | `Doppel.app` bundle, LaunchAgent at login            | `scripts/build.sh`, `doppel-cli` (`launchd`)                                                         |
 | Connecting to the agent's socket                     | `doppel-host::machines::ThisMac`: a peer check (`getpeereid`), then `AgentClient::connect`           |
 | Scope, `OutOfScope`, `HoldInput`, `PersonHasControl` | `doppel.agent.v1` and `doppel.common.v1`, under their capabilities; the agent's handlers             |
 | `doppel host enable/disable/status`                  | `doppel-cli` (`commands::host`, the job in `launchd`)                                                |
 
-`doppel-menubar` is a crate, not a module of the daemon, because it brings
-a dependency set the daemon must not have: AppKit. The daemon stays
-testable headless, and its only view of the person is the port.
+The menu bar is a module of the shell, not of the daemon: it brings AppKit,
+which the daemon must not depend on. The daemon stays testable headless,
+and its only view of the person is the port. A crate of its own would
+enforce nothing more, since only the shell uses it.
 
 ## Steps
 
@@ -290,16 +295,14 @@ land on one branch, `host-mode`.
 1. **Reach, look only (built).** `doppel host enable`, `MachineKind`, the
    socket connection, the tool table enforced with `Unsupported`.
 2. **Consent by app and action (built).** Look and Act grants per app, the
-   scope checked in the agent, screenshots filtered to allowed apps. Its
-   question is still the agent's panel (`AskConsent`), which step 3
-   removes.
-3. **Doppel.app.** The bundle, the LaunchAgent at login, the `Person` port
-   and `doppel-menubar` with the menu-bar item, its session menu (Pause,
-   Resume, Stop) and the consent panel. The agent loses `AskConsent` and
-   its panel. Done when: a session on this Mac is asked in Doppel.app's
-   panel, the icon shows it driving, and Pause from the menu holds its next
-   call, for a session on a VM as well.
-4. **Taking control.** The event tap, `Holder::ThisMacPerson`,
+   scope checked in the agent, screenshots filtered to allowed apps.
+3. **The menu bar (built).** The `Person` port, the menu-bar item and its
+   session menu (Pause, Resume), and the consent panel, all in the
+   daemon's process; the agent no longer asks. Done when: a session on
+   this Mac is asked in the daemon's panel, the icon shows it driving, and
+   Pause from the menu holds its next call, for a session on a VM as well.
+4. **Taking control.** `Doppel.app` and its LaunchAgent at login, for a
+   stable Input Monitoring grant; the event tap, `Holder::ThisMacPerson`,
    `HoldInput`, and consent and control in traces. Done when: moving the
    mouse during a session holds its calls and stops typing under way, Hand
    Back lets them go on with the note, and the trace shows both.
@@ -320,5 +323,6 @@ land on one branch, `host-mode`.
 - **Remote watching.** Should a web console see the real Mac's screen, even
   filtered to allowed apps, or should host mode stay local to the Mac until
   the person opts in?
-- **What Stop tells the client.** Ending a session refuses its later calls;
-  whether its MCP client is also disconnected, or told why, is open.
+- **Stop from the menu.** Ending a session from the menu would refuse its
+  later calls; whether its MCP client is also disconnected, or told why,
+  is open, so the menu has Pause and Resume only.

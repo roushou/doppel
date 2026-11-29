@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+dispatch2 = "0.3"
 doppel-client = { path = "../doppel-client" }
 doppel-console = { path = "../doppel-console" }
 doppel-daemon = { path = "../doppel-daemon" }
@@ -26,6 +27,49 @@ doppel-protocol = { path = "../doppel-protocol" }
 doppel-scene = { path = "../doppel-scene" }
 futures.workspace = true
 nix = { workspace = true, features = ["signal"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-core-graphics",
+  "NSApplication",
+  "NSButton",
+  "NSColor",
+  "NSControl",
+  "NSEvent",
+  "NSFont",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSImage",
+  "NSLayoutConstraint",
+  "NSMenu",
+  "NSMenuItem",
+  "NSPanel",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSScreen",
+  "NSStackView",
+  "NSStatusBar",
+  "NSStatusBarButton",
+  "NSStatusItem",
+  "NSText",
+  "NSTextField",
+  "NSUserInterfaceLayout",
+  "NSView",
+  "NSWindow",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CGEvent",
+  "CGEventTypes",
+  "CGSession",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSGeometry",
+  "NSObject",
+  "NSString",
+] }
 prost.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-io"] }
 serde_json.workspace = true

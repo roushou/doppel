@@ -5,7 +5,10 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use doppel_host::capabilities::{OsEntropy, SystemClock, WallClock as _};
 
+use doppel_daemon::person::MenuInbox;
+
 use crate::context::Context;
+use crate::menu_bar::MenuBar;
 use crate::program_file::ProgramFile;
 use crate::report::Report;
 use crate::{launchd, signals, tokens};
@@ -128,6 +131,16 @@ fn serve(ctx: Context, source: SocketSource) -> Result<Report> {
         ctx.into_machines(),
         Box::new(doppel_daemon::EntropyMacs::new(OsEntropy)),
     );
+    // In a login session, Doppel shows in the menu bar and asks there;
+    // without one (over SSH), no one is asked and nothing is allowed.
+    let (actions, inbox) = MenuInbox::channel();
+    let (daemon, menu_bar) = match MenuBar::start(actions) {
+        Some((menu_bar, person)) => (
+            daemon.with_person(Box::new(person), inbox),
+            Some((menu_bar, person)),
+        ),
+        None => (daemon, None),
+    };
     let (listener, program) = match source {
         SocketSource::Bind => (daemon.listen()?, None),
         // launchd starts the program anew for the next client, so a daemon
@@ -143,7 +156,21 @@ fn serve(ctx: Context, source: SocketSource) -> Result<Report> {
         Some(program) => doppel_daemon::WhenReplaced::StopWhenIdle(program),
         None => doppel_daemon::WhenReplaced::KeepServing,
     };
-    daemon.serve_until(&listener, replaced)?;
+    match menu_bar {
+        // AppKit has the main thread; the daemon serves beside it.
+        Some((menu_bar, person)) => std::thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                let served = daemon.serve_until(&listener, replaced);
+                person.stop();
+                served
+            });
+            menu_bar.run();
+            served
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })?,
+        None => daemon.serve_until(&listener, replaced)?,
+    }
     eprintln!("doppeld: stopped");
     Ok(Report::Nothing)
 }

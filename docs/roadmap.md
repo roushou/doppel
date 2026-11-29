@@ -119,9 +119,13 @@ on the `host-mode` branch.
   live: typing in TextEdit once it was allowed, a click into another app
   held until the person answered, screenshots showing TextEdit alone, and
   the menu bar refused. The Deny answer is tested only without a person.
-- Next: step 3, Doppel.app: the daemon as a menu-bar app that shows the
-  sessions, pauses them and asks for consent, in place of the agent's
-  panel. Then step 4, taking control by touching the Mac.
+- Step 3 (the menu bar) is built: the daemon shows its sessions in the
+  menu bar, with Pause and Resume, and asks for consent in its own panel;
+  the agent no longer asks. Checked live: Allow in the daemon's panel, and Pause
+  from the menu holding a session's call until Resume. On a crowded menu
+  bar the item can land behind the notch or a collapsed group.
+- Next: step 4, taking control by touching the Mac, with `Doppel.app` and
+  its start at login.
 
 ### 6. Fleets
 

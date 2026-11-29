@@ -17,14 +17,14 @@ use doppel_desktop::screen_text::ScreenText;
 use doppel_desktop::wait::{
     Condition, Next, Poll, TextCondition, WaitOutcome, WaitSpec, Waiting, Watch,
 };
-use doppel_host::agent::{AgentClient, AgentError, Consent, ConsentQuestion};
+use doppel_host::agent::{AgentClient, AgentError};
 use doppel_host::capabilities::Clock;
 use doppel_host::files::Filesystem;
 use doppel_host::login::AwaitDesktopError;
 use doppel_host::machines::{
-    AgentConnection, AgentConnectionError, CALL_TIMEOUT, CHECKPOINT_TIMEOUT, CLAIM_TIMEOUT,
-    CheckpointReport, Claim, Listing, MachineError, Machines, Paused, Resumed, START_TIMEOUT,
-    STOP_TIMEOUT, StopOutcome, StopReport,
+    AgentConnection, AgentConnectionError, CHECKPOINT_TIMEOUT, CLAIM_TIMEOUT, CheckpointReport,
+    Claim, Listing, MachineError, Machines, Paused, Resumed, START_TIMEOUT, STOP_TIMEOUT,
+    StopOutcome, StopReport,
 };
 use doppel_host::store::{Listed, StoreError};
 use doppel_host::vmm::launcher::Window;
@@ -42,6 +42,7 @@ use doppel_protocol::transport::Cancel;
 use crate::Daemon;
 use crate::call_events::CallEvent;
 use crate::consent::{Answer, Class, Decision};
+use crate::person::Question;
 use crate::requests::forks::{ForkPlan, MacError, PlanError};
 use crate::scheduler::Cancelled;
 use crate::scheduler::{Begun, Call, SessionId, Turn};
@@ -203,11 +204,12 @@ where
             return decided;
         }
         let this_mac = MachineName::this_mac();
-        let mut turn = self.turn(&this_mac, call)?;
+        // Held while the person is asked: one question at a time.
+        let _turn = self.turn(&this_mac, call)?;
         if let Some(decided) = decided() {
             return decided;
         }
-        let question = ConsentQuestion {
+        let question = Question {
             client: self
                 .scheduler
                 .client(session)
@@ -216,17 +218,7 @@ where
             action: class.described(&app.name),
             timeout: CONSENT_TIMEOUT,
         };
-        let by = self.machines.within(CONSENT_TIMEOUT + CALL_TIMEOUT);
-        let answer = match turn
-            .agent()
-            .run(&self.machines, &this_mac, by, |agent, by| {
-                agent.ask_consent(&question, by)
-            })? {
-            Consent::AllowForSession => Answer::AllowForSession,
-            Consent::Deny => Answer::Deny,
-            // An answer this build doesn't know allows nothing.
-            Consent::Unanswered | Consent::Unrecognized(_) => Answer::Unanswered,
-        };
+        let answer = self.person.ask(&question);
         self.scheduler.answer(session, class, id.clone(), answer);
         match answer {
             Answer::AllowForSession => Ok(()),

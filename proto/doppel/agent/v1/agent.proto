@@ -34,9 +34,9 @@ message AgentRequest {
     // Answered with Done. Needs CAPABILITY_SCREEN_PROBE.
     ShowProbe show_probe = 19;
     HideProbe hide_probe = 20;
-    // Answered with ConsentAnswer. Needs CAPABILITY_CONSENT.
-    AskConsent ask_consent = 21;
   }
+  // Once AskConsent: the person is asked by Doppel.app now.
+  reserved 21;
   // Set, the apps this request may see or touch (CAPABILITY_APP_SCOPE). The
   // agent checks the app a capture, input, snapshot or action lands in
   // right before it acts, and refuses with OutOfScope, having done nothing,
@@ -61,8 +61,9 @@ message AgentResponse {
     AxSnapshot ax_snapshot = 13;
     ExecResult exec_result = 15;
     FileContents file_contents = 16;
-    ConsentAnswer consent_answer = 17;
   }
+  // Once ConsentAnswer.
+  reserved 17;
 }
 
 // Unsolicited, pushed by the agent to subscribed connections. Hints, not a
@@ -130,33 +131,6 @@ message ShowProbe {
 
 // Removes the probe, if one shows.
 message HideProbe {}
-
-// --- Consent ----------------------------------------------------------------
-// On the Mac the daemon runs on, a person allows each session what it may
-// do (docs/host-mode.md). The agent asks in a panel of its own, which takes
-// only a person's clicks and keys: events this agent posted are ignored.
-
-message AskConsent {
-  // The session's client, as it named itself ("Claude Code").
-  string client = 1;
-  // What it would be allowed to do, in a few words.
-  string action = 2;
-  // How long the question stays up; no answer by then is UNANSWERED.
-  uint32 timeout_ms = 3;
-}
-
-message ConsentAnswer {
-  Consent consent = 1;
-}
-
-enum Consent {
-  CONSENT_UNSPECIFIED = 0;
-  // Allowed until the session ends.
-  CONSENT_ALLOW_FOR_SESSION = 1;
-  CONSENT_DENY = 2;
-  // The question timed out, or was closed, without an answer.
-  CONSENT_UNANSWERED = 3;
-}
 
 // --- Accessibility ---------------------------------------------------------
 // The agent ships a raw, flat tree. Compaction, refs and diffing are core

@@ -18,6 +18,7 @@ mod export;
 mod fork_run;
 mod launchd;
 mod mcp;
+mod menu_bar;
 mod program_file;
 mod report;
 mod setup;

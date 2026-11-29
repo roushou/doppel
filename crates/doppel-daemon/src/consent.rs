@@ -33,7 +33,7 @@ impl Class {
 
 /// How a person answered a question about a class in an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Answer {
+pub enum Answer {
     /// Allowed until the session ends.
     AllowForSession,
     /// Denied until the session ends.

@@ -19,8 +19,8 @@ use crate::report::Report;
 pub(crate) enum HostCommand {
     /// Let agents drive this Mac as the machine `this-mac`, through an MCP
     /// session (`doppel mcp --machine this-mac`). Each session asks the
-    /// person at the screen before it may look; for now agents can only
-    /// look. Installs `Doppel Agent.app` in the data directory and keeps it
+    /// person at the screen, from Doppel's menu-bar item, before it may see
+    /// or use each app. Installs `Doppel Agent.app` in the data directory and keeps it
     /// running at login. Give it Accessibility and Screen Recording in
     /// System Settings when macOS asks.
     Enable {

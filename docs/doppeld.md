@@ -70,6 +70,12 @@ CLI · doppel mcp (stdio relay) · desktop console · web console   local or rem
   activation: the first client to connect starts it. `doppel daemon
   install` sets it up once; `status`, `stop`, `logs` and `uninstall` manage
   it, and `doppel daemon run` runs it in the foreground.
+- In a login session it is also in the menu bar: AppKit has the process's
+  main thread, and serving runs beside it. The item shows what sessions
+  drive, its menu pauses and resumes them, and the daemon asks the person
+  at this Mac its consent questions there (the `Person` port, implemented
+  by `doppel-cli`'s `menu_bar`; see [host-mode.md](host-mode.md)). Without
+  a login session it has no one to ask, and allows nothing on this Mac.
 - It follows upgrades. Started by launchd, it looks at the file it was
   started from (Homebrew's `bin/doppel` link, say) whenever a client
   connects and every 5 s. Once that path leads to another file, or none,
